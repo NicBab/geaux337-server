@@ -21,7 +21,8 @@
     "db:migrate": "prisma migrate dev",
     "db:studio": "prisma studio",
     "test:integration": "node --import tsx --test tests/integration/health.test.ts tests/integration/auth.test.ts",
-    "test:organizers": "node --import tsx --test tests/integration/organizers.test.ts"
+    "test:organizers": "node --import tsx --test tests/integration/organizers.test.ts",
+    "test:notifications": "node --import tsx --test tests/integration/notifications.test.ts"
   },
   "dependencies": {
     "@clerk/backend": "3.41.0",

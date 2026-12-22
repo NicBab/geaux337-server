@@ -43,6 +43,13 @@ const schema = z
       ),
     ORGANIZER_ACTIVATION_SECRET: z.string().min(32).optional(),
     CLIENT_URL: origin.default("http://localhost:3001"),
+    DEV_TEST_SMS_PHONE: z
+      .string()
+      .regex(
+        /^\+1[2-9][0-9]{2}55501[0-9]{2}$/,
+        "Use a reserved fictional North American test number",
+      )
+      .optional(),
     TWILIO_ACCOUNT_SID: z
       .string()
       .regex(/^AC[a-fA-F0-9]{32}$/)
@@ -74,6 +81,27 @@ const schema = z
       .pipe(z.array(origin).min(1)),
   })
   .superRefine((config, ctx) => {
+    if (config.DEV_TEST_SMS_PHONE) {
+      const localClient =
+        origin.safeParse(config.CLIENT_URL).success &&
+        ["localhost", "127.0.0.1", "[::1]"].includes(
+          new URL(config.CLIENT_URL).hostname,
+        );
+      if (
+        config.NODE_ENV !== "development" ||
+        !["127.0.0.1", "::1"].includes(config.HOST) ||
+        !localClient ||
+        config.CLERK_ENABLED !== "true" ||
+        !config.CLERK_PUBLISHABLE_KEY?.startsWith("pk_test_") ||
+        !config.CLERK_SECRET_KEY?.startsWith("sk_test_")
+      )
+        ctx.addIssue({
+          code: "custom",
+          path: ["DEV_TEST_SMS_PHONE"],
+          message:
+            "Test SMS requires a loopback-only development server, local client and Clerk test keys",
+        });
+    }
     if (config.CLERK_ENABLED === "true") {
       if (!config.ORGANIZER_ACTIVATION_SECRET)
         ctx.addIssue({

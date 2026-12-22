@@ -69,6 +69,10 @@ const server = app.listen(env.PORT, env.HOST, () => {
   console.log(
     `Clerk authentication: ${verifySession ? "configured" : "not configured"}`,
   );
+  if (env.DEV_TEST_SMS_PHONE)
+    console.log(
+      "SMS: local test delivery enabled for the configured fictional number; real SMS disabled",
+    );
   void databaseProbe().then((connected) => {
     if (connected) {
       console.log("PostgreSQL: connected");

@@ -20,6 +20,14 @@ async function delivered(url: string, options: RequestInit) {
 export function createNotifications(): Notifications {
   return {
     sms: async (to, body) => {
+      // Explicitly enabled only for a single reserved fictional number, in
+      // local development with Clerk test credentials (validated at startup).
+      // Never send real SMS or print messages for other recipients in this mode.
+      if (env.DEV_TEST_SMS_PHONE) {
+        if (to !== env.DEV_TEST_SMS_PHONE) return false;
+        console.info("[Geaux337 DEV SMS — fictional account only]", body);
+        return true;
+      }
       if (
         !env.TWILIO_ACCOUNT_SID ||
         !env.TWILIO_AUTH_TOKEN ||

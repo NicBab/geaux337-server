@@ -50,6 +50,9 @@ test("local test SMS accepts only the configured fictional number and never call
         throw new Error("Unexpected network request");
       };
       const notices = createNotifications();
+      assert.equal(notices.isLocalTestRecipient("${fictionalPhone}"), true);
+      assert.equal(notices.isLocalTestRecipient("+13375550102"), false);
+      assert.equal(notices.isLocalTestRecipient("+13375552000"), false);
       assert.equal(await notices.sms("+13375550102", "OTHER FICTIONAL MESSAGE"), false);
       assert.equal(await notices.sms("+13375552000", "OTHER NUMBER MESSAGE"), false);
       assert.equal(await notices.sms("${fictionalPhone}", "Synthetic code 123456"), true);
@@ -111,7 +114,9 @@ test("normal delivery with preview disabled uses the existing Twilio transport w
         assert.equal(options.body.get("Body"), "Synthetic code 654321");
         return new Response(null, { status: 201 });
       };
-      assert.equal(await createNotifications().sms("${fictionalPhone}", "Synthetic code 654321"), true);
+      const notices = createNotifications();
+      assert.equal(notices.isLocalTestRecipient("${fictionalPhone}"), false);
+      assert.equal(await notices.sms("${fictionalPhone}", "Synthetic code 654321"), true);
       assert.equal(fetchCalls, 1);
     `,
   );

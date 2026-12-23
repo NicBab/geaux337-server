@@ -59,6 +59,7 @@ const schema = z
       .string()
       .regex(/^MG[a-fA-F0-9]{32}$/)
       .optional(),
+    GEOAPIFY_API_KEY: z.string().trim().min(1).max(256).optional(),
     RESEND_API_KEY: z.string().min(1).optional(),
     EMAIL_FROM_ADDRESS: z.string().email().optional(),
     CLERK_ENABLED: z.enum(["true", "false"]).default("false"),

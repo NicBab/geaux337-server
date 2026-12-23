@@ -1,0 +1,179 @@
+import type { Request, RequestHandler } from "express";
+import type { z } from "zod";
+import { OrganizationError } from "../organizations/organizations.service.js";
+import { EventError, type EventService } from "./events.service.js";
+import {
+  analyticsRangeSchema,
+  locationSearchSchema,
+  engagementSchema,
+  cancelEventSchema,
+  createAdminEventSchema,
+  createEventSchema,
+  eventIdSchema,
+  managementEventListSchema,
+  moderateEventSchema,
+  promotionActionSchema,
+  publicEventListSchema,
+  updateAdminEventSchema,
+  updateEventSchema,
+} from "./events.schemas.js";
+
+function parse<T>(schema: z.ZodType<T>, value: unknown): T {
+  const result = schema.safeParse(value);
+  if (!result.success) {
+    const issue = result.error.issues[0];
+    const field = issue?.path.join(".");
+    throw new EventError(
+      400,
+      field ? `Invalid ${field}: ${issue?.message}` : "Invalid event input",
+    );
+  }
+  return result.data;
+}
+
+const id = (req: Request, key: "id" | "organizationId") =>
+  parse(eventIdSchema, req.params[key]);
+
+function respond(
+  work: (req: Request) => Promise<unknown>,
+  status = 200,
+): RequestHandler {
+  return async (req, res, next) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      res.status(status).json(await work(req));
+    } catch (error) {
+      if (error instanceof EventError || error instanceof OrganizationError) {
+        res.status(error.status).json({ error: error.message });
+        return;
+      }
+      next(error);
+    }
+  };
+}
+
+function protectedResponse(
+  work: (subject: string, req: Request) => Promise<unknown>,
+  status = 200,
+): RequestHandler {
+  return respond((req) => {
+    if (!req.verifiedClerkUserId)
+      throw new EventError(401, "Authentication required");
+    return work(req.verifiedClerkUserId, req);
+  }, status);
+}
+
+export function eventControllers(service: EventService) {
+  return {
+    adminLocationSearch: protectedResponse((subject, req) =>
+      service.adminLocationSearch(
+        subject,
+        parse(locationSearchSchema, req.body),
+      ),
+    ),
+    organizationLocationSearch: protectedResponse((subject, req) =>
+      service.organizationLocationSearch(
+        subject,
+        id(req, "organizationId"),
+        parse(locationSearchSchema, req.body),
+      ),
+    ),
+    publicList: respond((req) =>
+      service.publicList(parse(publicEventListSchema, req.query)),
+    ),
+    publicDetail: respond((req) => service.publicDetail(id(req, "id"))),
+    trackEngagement: respond((req) =>
+      service.trackEngagement(id(req, "id"), parse(engagementSchema, req.body)),
+    ),
+    recordActivity: protectedResponse((subject) =>
+      service.recordActivity(subject),
+    ),
+    adminAnalytics: protectedResponse((subject, req) =>
+      service.adminAnalytics(
+        subject,
+        parse(analyticsRangeSchema, req.query).days,
+      ),
+    ),
+    savedList: protectedResponse((subject) => service.savedList(subject)),
+    save: protectedResponse((subject, req) =>
+      service.save(subject, id(req, "id")),
+    ),
+    unsave: protectedResponse((subject, req) =>
+      service.unsave(subject, id(req, "id")),
+    ),
+    organizationList: protectedResponse((subject, req) =>
+      service.organizationList(
+        subject,
+        id(req, "organizationId"),
+        parse(managementEventListSchema, req.query),
+      ),
+    ),
+    organizationDetail: protectedResponse((subject, req) =>
+      service.organizationDetail(
+        subject,
+        id(req, "organizationId"),
+        id(req, "id"),
+      ),
+    ),
+    organizationCreate: protectedResponse(
+      (subject, req) =>
+        service.createOrganizationEvent(
+          subject,
+          id(req, "organizationId"),
+          parse(createEventSchema, req.body),
+        ),
+      201,
+    ),
+    organizationUpdate: protectedResponse((subject, req) =>
+      service.updateOrganizationEvent(
+        subject,
+        id(req, "organizationId"),
+        id(req, "id"),
+        parse(updateEventSchema, req.body),
+      ),
+    ),
+    organizationCancel: protectedResponse((subject, req) =>
+      service.cancelOrganizationEvent(
+        subject,
+        id(req, "organizationId"),
+        id(req, "id"),
+        parse(cancelEventSchema, req.body).version,
+      ),
+    ),
+    adminList: protectedResponse((subject, req) =>
+      service.adminList(subject, parse(managementEventListSchema, req.query)),
+    ),
+    adminDetail: protectedResponse((subject, req) =>
+      service.adminDetail(subject, id(req, "id")),
+    ),
+    adminCreate: protectedResponse(
+      (subject, req) =>
+        service.createAdminEvent(
+          subject,
+          parse(createAdminEventSchema, req.body),
+        ),
+      201,
+    ),
+    adminUpdate: protectedResponse((subject, req) =>
+      service.updateAdminEvent(
+        subject,
+        id(req, "id"),
+        parse(updateAdminEventSchema, req.body),
+      ),
+    ),
+    changePromotion: protectedResponse((subject, req) =>
+      service.changePromotion(
+        subject,
+        id(req, "id"),
+        parse(promotionActionSchema, req.body),
+      ),
+    ),
+    moderate: protectedResponse((subject, req) =>
+      service.moderate(
+        subject,
+        id(req, "id"),
+        parse(moderateEventSchema, req.body),
+      ),
+    ),
+  };
+}

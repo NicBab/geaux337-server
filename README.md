@@ -96,3 +96,49 @@ npm run test:organizers
 ```
 
 The tests use locally signed synthetic JWTs with the real Clerk backend SDK; they contain no live Clerk credentials and do not access the mini PC. See the batch manifest for the isolated PostgreSQL migration/identity checks and limitations. Generated Prisma source and dependencies are excluded from delivery and generated locally.
+
+## Saved events — Batch 20
+
+The additive SavedEvent migration creates a composite primary key on the local identity and event UUIDs. The current Clerk session is verified with the existing middleware; caller-supplied identity, role or organization claims do not determine ownership. No new credentials or environment variables are required.
+
+- `GET /api/v1/events/saved` returns the signed-in consumer's currently visible public event records.
+- `POST /api/v1/events/:id/save` idempotently saves a publicly visible event and returns its public record.
+- `POST /api/v1/events/:id/unsave` idempotently removes only the caller's favorite, including if the event is no longer visible.
+
+The same publication and Central 3 AM archive cutoff predicates govern Explore and Saved. Archived, moderated-out and inactive-organization listings are excluded without deleting events or their saved associations; a listing restored before cutoff can reappear. Explicit unsave deletes only the current account's association. A concurrent modification can return 409; reload and retry.
+
+Apply the committed migration with `npm run db:deploy` from the designated development machine, then regenerate/build. Run `npm run test:events` using a separate migrated TEST_DATABASE_URL to verify favorites, public visibility, and permissions.
+
+## Event analytics — Batch 21
+
+The additive migration creates EventEngagement and DailyActiveUser. It backfills extant Batch 20 favorites at their original timestamps; previous unsaves, untracked views and ticket clicks cannot be recovered. A new save action is recorded atomically with creating a favorite; duplicate saves never inflate totals. Views and ticket click requests are best-effort, deduplicated by UUID and only accepted for publicly visible events (ticket clicks require an upcoming external listing). Public and staff event responses do not contain private management metrics.
+
+`POST /api/v1/events/:id/engagement` accepts only a request UUID and VIEW or TICKET_CLICK; no identity or device identifier is collected. `POST /api/v1/events/activity` requires a verified Clerk bearer and deduplicates the local identity per Central day. `GET /api/v1/events/admin/analytics?days=7|14` is platform-admin-only, returns complete Central civil-day rows including days with zero activity. New accounts count first local identity creation, not Clerk registrations. Management event responses include all-time metrics scoped to the authorized event/organization, even after archiving. Explicit unsave removes only the favorite, not the historical engagement action.
+
+Engagement is directional telemetry, not a financial or fraud-resistant metric; the bounded process-local IP limit is a baseline, and distributed abuse protection, retention policy and trusted proxy configuration need production review. No ticket sales or revenue are inferred. Use the existing `npm run test:events` command with a separate migrated TEST_DATABASE_URL.
+
+## Complimentary event promotions — Batch 22
+
+The additive EventPromotion migration stores each authorized complimentary placement (grant version, plan, activation/expiration timestamps, administrator, reason, and any revocation actor/reason). Previous requested plans are **not** activated or billed.
+
+- Any organizer or platform-owned event may request an existing promotion plan in its event form. The request is separate from the actual grant.
+- `POST /api/v1/events/admin/:id/promotion` requires a verified platform administrator, current event version, action `GRANT` or `REVOKE`, and a nonempty reason. Grants require a published, eligible listing and a non-standard requested plan; concurrent or stale decisions cannot grant priority twice. No request accepts an amount or activation timestamp from the caller.
+- Grants are complimentary: 24/72/168 hours for the category plans or 24 hours for homepage priority, capped at the event end. A shortened event end permanently shortens a grant; a category change, cancellation or moderation removing publication revokes it. Expiration is derived at read time, no scheduler required. An inactive organization's events are excluded from public eligibility.
+- Public event projections expose only active placement and its window; no grant reason, actor or internal promotion identifiers. Admin and owner management projections expose the latest grant status and window, not private reasons. Historical rows remain in PostgreSQL. Staff see the public projection only.
+- The approved mobile UI limits the enlarged treatment to two matching promotions per feed, rotating every minute. Normal date/locality/search/category filters remain in force; non-featured promoted events remain in the standard list. Organizer checkout and automatic paid activation are deferred to Stripe in Batch 24. No money is charged or collected in this batch.
+
+Apply the committed migration with `npm run db:deploy`, regenerate, and build. Run `npm run test:events` with a separate migrated TEST_DATABASE_URL for authorization, lifecycle and concurrency checks.
+
+## Location services — Batch 23
+
+Set the optional private `GEOAPIFY_API_KEY` in the server's existing `.env`.
+The admin and active organization owner location search endpoints are authenticated
+POST requests (`/api/v1/events/admin/location-search` and
+`/api/v1/events/organizations/:organizationId/location-search`) with an address
+and city. Staff and ordinary consumers cannot spend geocoding credits.
+Search uses Louisiana street-address matches; city centroids are not assigned as
+event locations. Suggestions require explicit selection. The process-local
+quota guard and upstream timeout bound individual requests; review distributed
+and daily quota controls before production. Missing or unavailable Geoapify does
+not prevent manual addresses or publication. Coordinates are optional pairs
+stored in the existing Event fields; no migration or automatic backfill is needed.

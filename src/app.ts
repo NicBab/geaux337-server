@@ -1,3 +1,8 @@
+import { createEventRoutes } from "./modules/events/events.routes.js";
+import type { EventService } from "./modules/events/events.service.js";
+import type { StaffService } from "./modules/organizations/staff/staff.service.js";
+import { createOrganizationRoutes } from "./modules/organizations/organizations.routes.js";
+import type { OrganizationService } from "./modules/organizations/organizations.service.js";
 import { createClientRoutes } from "./modules/clients/clients.routes.js";
 import type { ClientService } from "./modules/clients/clients.service.js";
 import express from "express";
@@ -18,7 +23,10 @@ export function createApp(options: {
   authService: AuthService;
   verifySession?: SessionVerifier;
   organizerService?: OrganizerService;
+  organizationService?: OrganizationService;
+  staffService?: StaffService;
   clientService?: ClientService;
+  eventService?: EventService;
   authorizedParties: string[];
 }) {
   const app = express();
@@ -27,7 +35,7 @@ export function createApp(options: {
   app.use(
     cors({
       origin: options.authorizedParties,
-      methods: ["GET", "POST", "OPTIONS"],
+      methods: ["GET", "POST", "PATCH", "OPTIONS"],
       allowedHeaders: ["Authorization", "Content-Type"],
       credentials: false,
     }),
@@ -42,10 +50,24 @@ export function createApp(options: {
       "/api/v1/organizers",
       createOrganizerRoutes(options.organizerService, options.verifySession),
     );
+  if (options.organizationService)
+    app.use(
+      "/api/v1/organizations",
+      createOrganizationRoutes(
+        options.organizationService,
+        options.verifySession,
+        options.staffService,
+      ),
+    );
   if (options.clientService)
     app.use(
       "/api/v1/clients",
       createClientRoutes(options.clientService, options.verifySession),
+    );
+  if (options.eventService)
+    app.use(
+      "/api/v1/events",
+      createEventRoutes(options.eventService, options.verifySession),
     );
   app.use(notFound);
   app.use(errorHandler);

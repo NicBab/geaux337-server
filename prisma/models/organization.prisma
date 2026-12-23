@@ -1,0 +1,64 @@
+enum OrganizationRole {
+  OWNER
+  STAFF
+}
+
+model Organization {
+  id            String                   @id @default(uuid()) @db.Uuid
+  applicationId String                   @unique @db.Uuid
+  application   OrganizerApplication     @relation(fields: [applicationId], references: [id], onDelete: Restrict)
+  name          String
+  contactEmail  String
+  createdAt     DateTime                 @default(now())
+  updatedAt     DateTime                 @updatedAt
+  memberships   OrganizationMembership[]
+  invitations   OrganizationInvitation[]
+  events        Event[]
+}
+
+model OrganizationMembership {
+  organizationId String           @db.Uuid
+  organization   Organization     @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  userId         String           @db.Uuid
+  user           User             @relation(fields: [userId], references: [id], onDelete: Restrict)
+  role           OrganizationRole
+  createdAt      DateTime         @default(now())
+  revokedAt      DateTime?
+  displayName    String?
+  invitedPhone   String?
+
+  @@id([organizationId, userId])
+  @@index([userId, revokedAt])
+  @@index([organizationId, role, revokedAt])
+}
+
+enum OrganizationInvitationStatus {
+  PENDING
+  ACCEPTED
+  CANCELED
+}
+
+model OrganizationInvitation {
+  id               String                       @id @default(uuid()) @db.Uuid
+  organizationId   String                       @db.Uuid
+  organization     Organization                 @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  phone            String
+  displayName      String
+  status           OrganizationInvitationStatus @default(PENDING)
+  invitedByUserId  String                       @db.Uuid
+  invitedBy        User                         @relation("OrganizationInvitationSender", fields: [invitedByUserId], references: [id], onDelete: Restrict)
+  acceptedByUserId String?                      @db.Uuid
+  acceptedBy       User?                        @relation("OrganizationInvitationRecipient", fields: [acceptedByUserId], references: [id], onDelete: Restrict)
+  expiresAt        DateTime
+  issuedAt         DateTime
+  sendWindowAt     DateTime
+  sendCount        Int                          @default(1)
+  acceptedAt       DateTime?
+  canceledAt       DateTime?
+  createdAt        DateTime                     @default(now())
+  updatedAt        DateTime                     @updatedAt
+
+  @@unique([organizationId, phone])
+  @@index([phone, status, expiresAt])
+  @@index([organizationId, sendWindowAt])
+}

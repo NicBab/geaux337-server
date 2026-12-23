@@ -38,6 +38,7 @@ export function createOrganizerService(options: {
       .digest("hex");
   async function sendCode(
     record: NonNullable<Awaited<ReturnType<OrganizerRepository["find"]>>>,
+    exposeLocalTestCode = false,
   ) {
     const now = new Date();
     const newWindow =
@@ -77,7 +78,17 @@ export function createOrganizerService(options: {
       record.verifiedPhone,
       `Geaux337: Your organizer application is approved! Activate at ${url} using code ${code}. Code expires in 15 minutes. Do not share it.`,
     );
-    return { smsAccepted };
+    // The local SMS adapter only identifies the explicitly configured fictional
+    // recipient, after the startup environment has been validated. Only the
+    // authenticated applicant's resend response may contain this synthetic OTP.
+    return {
+      smsAccepted,
+      ...(exposeLocalTestCode &&
+      smsAccepted &&
+      notifications.isLocalTestRecipient?.(record.verifiedPhone)
+        ? { developmentCode: code }
+        : {}),
+    };
   }
   return {
     async access(subject: string) {
@@ -131,7 +142,7 @@ export function createOrganizerService(options: {
           "Your Geaux337 organizer application was approved",
           "Open Geaux337 and enter the activation code sent to your verified phone. After activation, your profile will link to the organizer dashboard.",
         );
-      return { status: "APPROVED", ...delivery };
+      return { status: "APPROVED", smsAccepted: delivery.smsAccepted };
     },
     async resend(subject: string) {
       const user = await identity(subject);
@@ -142,7 +153,7 @@ export function createOrganizerService(options: {
           403,
           "Use the original account and verified phone number",
         );
-      return sendCode(record);
+      return sendCode(record, true);
     },
     async activate(subject: string, code: string) {
       const user = await identity(subject);
@@ -173,12 +184,7 @@ export function createOrganizerService(options: {
         Buffer.from(record.activationHash, "hex"),
         Buffer.from(hash(record.id, contact.phone, code), "hex"),
       );
-      const result = await repository.attempt(
-        record.id,
-        record.version,
-        now,
-        valid,
-      );
+      const result = await repository.attempt(record, now, valid);
       if (!result.count)
         throw new OrganizerError(
           409,

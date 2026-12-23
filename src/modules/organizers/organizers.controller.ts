@@ -15,6 +15,7 @@ function handle(
       res.status(401).json({ error: "Authentication required" });
       return;
     }
+    res.setHeader("Cache-Control", "no-store");
     try {
       res.json(await work(req.verifiedClerkUserId, req));
     } catch (error) {

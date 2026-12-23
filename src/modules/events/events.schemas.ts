@@ -1,0 +1,152 @@
+import { z } from "zod";
+
+export const eventIdSchema = z.uuid();
+const instant = z.iso
+  .datetime({ offset: true })
+  .transform((value) => new Date(value))
+  .refine(
+    (value) =>
+      Number.isFinite(value.getTime()) &&
+      value.getUTCFullYear() >= 1900 &&
+      value.getUTCFullYear() <= 2200,
+    "Invalid event date",
+  );
+const optionalInstant = instant.nullable().default(null);
+const https = z
+  .string()
+  .trim()
+  .max(2048)
+  .url()
+  .refine((value) => {
+    try {
+      const url = new URL(value);
+      return (
+        url.protocol === "https:" &&
+        Boolean(url.hostname) &&
+        !url.username &&
+        !url.password
+      );
+    } catch {
+      return false;
+    }
+  }, "Use a public HTTPS URL without credentials");
+const optionalUrl = https.nullable().default(null);
+const categories = [
+  "MUSIC",
+  "FOOD",
+  "FESTIVALS",
+  "FAMILY",
+  "SPORTS",
+  "ARTS",
+  "NIGHTLIFE",
+] as const;
+const lifecycleStatuses = [
+  "DRAFT",
+  "PENDING_REVIEW",
+  "PUBLISHED",
+  "REJECTED",
+  "UNPUBLISHED",
+  "CANCELLED",
+  "PASSED",
+  "ARCHIVED",
+] as const;
+const content = z
+  .object({
+    title: z.string().trim().min(1).max(160),
+    description: z.string().trim().max(8000).default(""),
+    category: z.enum(categories),
+    startsAt: optionalInstant,
+    endsAt: optionalInstant,
+    venueName: z.string().trim().max(200).default(""),
+    address: z.string().trim().max(300).default(""),
+    city: z.string().trim().min(1).max(100),
+    ageInfo: z.string().trim().min(1).max(100).default("All ages"),
+    imageUrl: optionalUrl,
+    websiteUrl: optionalUrl,
+    latitude: z.number().finite().min(-90).max(90).nullable().default(null),
+    longitude: z.number().finite().min(-180).max(180).nullable().default(null),
+    ticketMode: z.enum(["NONE", "EXTERNAL", "NATIVE"]).default("NONE"),
+    ticketUrl: optionalUrl,
+    priceCents: z.number().int().min(0).max(10000000).default(0),
+    capacity: z.number().int().min(1).max(100000).nullable().default(null),
+    maxPerOrder: z.number().int().min(1).max(100).nullable().default(null),
+    requestedPromotionPlan: z
+      .enum([
+        "STANDARD",
+        "CATEGORY_1D",
+        "CATEGORY_3D",
+        "CATEGORY_7D",
+        "HOMEPAGE_1D",
+      ])
+      .default("STANDARD"),
+    intent: z.enum(["DRAFT", "PUBLISH"]),
+  })
+  .strict();
+
+const version = z.number().int().min(0).max(2147483646);
+export const createEventSchema = content;
+export const updateEventSchema = content.extend({ version });
+export const createAdminEventSchema = content.extend({
+  hostName: z.string().trim().min(1).max(160),
+});
+export const updateAdminEventSchema = createAdminEventSchema.extend({
+  version,
+});
+export const cancelEventSchema = z.object({ version }).strict();
+export const moderateEventSchema = z
+  .object({
+    version,
+    action: z.enum(["PUBLISH", "REJECT", "UNPUBLISH", "CANCEL"]),
+    reason: z.string().trim().min(1).max(1000),
+  })
+  .strict();
+
+const filters = z
+  .object({
+    page: z.coerce.number().int().min(1).max(100000).default(1),
+    pageSize: z.coerce.number().int().min(1).max(100).default(50),
+    search: z.string().trim().max(200).default(""),
+    city: z.string().trim().min(1).max(100).optional(),
+    category: z.enum(categories).optional(),
+  })
+  .strict();
+
+export const managementEventListSchema = filters.extend({
+  status: z.enum(lifecycleStatuses).optional(),
+});
+export const publicEventListSchema = filters
+  .extend({
+    from: instant.optional(),
+    to: instant.optional(),
+  })
+  .refine(
+    (input) => !input.from || !input.to || input.from < input.to,
+    "Invalid date range",
+  );
+
+export const engagementSchema = z
+  .object({
+    requestId: z.uuid(),
+    kind: z.enum(["VIEW", "TICKET_CLICK"]),
+  })
+  .strict();
+export const analyticsRangeSchema = z
+  .object({
+    days: z.enum(["7", "14"]).default("14").transform(Number),
+  })
+  .strict();
+
+export const promotionActionSchema = z
+  .object({
+    version,
+    action: z.enum(["GRANT", "REVOKE"]),
+    reason: z.string().trim().min(1).max(500),
+  })
+  .strict();
+
+export const locationSearchSchema = z
+  .object({
+    address: z.string().trim().min(3).max(300),
+    city: z.string().trim().min(1).max(100),
+  })
+  .strict();

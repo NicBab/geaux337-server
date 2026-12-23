@@ -1,3 +1,10 @@
+import { createGeoapifyLocationSearch } from "./platform/geocoding.js";
+import { createEventRepository } from "./modules/events/events.repository.js";
+import { createEventService } from "./modules/events/events.service.js";
+import { createStaffRepository } from "./modules/organizations/staff/staff.repository.js";
+import { createStaffService } from "./modules/organizations/staff/staff.service.js";
+import { createOrganizationRepository } from "./modules/organizations/organizations.repository.js";
+import { createOrganizationService } from "./modules/organizations/organizations.service.js";
 import { createClerkClient } from "@clerk/backend";
 import { createClientRepository } from "./modules/clients/clients.repository.js";
 import { createClientService } from "./modules/clients/clients.service.js";
@@ -38,6 +45,35 @@ const organizerService =
         clientUrl: env.CLIENT_URL,
       })
     : undefined;
+const organizationService = verifySession
+  ? createOrganizationService({
+      repository: createOrganizationRepository(prisma),
+      auth: authService,
+      adminSubjects: env.PLATFORM_ADMIN_CLERK_USER_IDS,
+    })
+  : undefined;
+const eventService = organizationService
+  ? createEventService({
+      repository: createEventRepository(prisma),
+      searchLocations: env.GEOAPIFY_API_KEY
+        ? createGeoapifyLocationSearch(env.GEOAPIFY_API_KEY)
+        : undefined,
+      organizations: organizationService,
+      auth: authService,
+      adminSubjects: env.PLATFORM_ADMIN_CLERK_USER_IDS,
+    })
+  : undefined;
+const staffService =
+  organizationService && env.CLERK_SECRET_KEY
+    ? createStaffService({
+        repository: createStaffRepository(prisma),
+        organizations: organizationService,
+        auth: authService,
+        contacts: createClerkContactReader(env.CLERK_SECRET_KEY),
+        notifications: createNotifications(),
+        clientUrl: env.CLIENT_URL,
+      })
+    : undefined;
 const clientService =
   verifySession && env.CLERK_SECRET_KEY
     ? createClientService(
@@ -52,6 +88,9 @@ const app = createApp({
   databaseProbe,
   authService,
   organizerService,
+  organizationService,
+  staffService,
+  eventService,
   clientService,
   verifySession,
   authorizedParties: env.CLERK_AUTHORIZED_PARTIES,

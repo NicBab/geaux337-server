@@ -1,4 +1,8 @@
-import type { Prisma, PrismaClient } from "../../generated/prisma/client.js";
+import type {
+  OrganizerApplication,
+  Prisma,
+  PrismaClient,
+} from "../../generated/prisma/client.js";
 import type { z } from "zod";
 import type { applicationSchema, listSchema } from "./organizers.schemas.js";
 
@@ -111,24 +115,59 @@ export function createOrganizerRepository(prisma: PrismaClient) {
         where: { id, status: "APPROVED", version },
         data: { ...data, version: { increment: 1 } },
       }),
-    attempt: (id: string, version: number, now: Date, valid: boolean) =>
-      prisma.organizerApplication.updateMany({
-        where: {
-          id,
-          status: "APPROVED",
-          version,
-          activationExpiresAt: { gt: now },
-          activationAttempts: { lt: 5 },
-        },
-        data: valid
-          ? {
-              version: { increment: 1 },
-              status: "ACTIVE",
-              activatedAt: now,
-              activationHash: null,
-              activationExpiresAt: null,
-            }
-          : { activationAttempts: { increment: 1 }, version: { increment: 1 } },
+    attempt: (
+      record: Pick<
+        OrganizerApplication,
+        "id" | "version" | "userId" | "organization" | "contactEmail"
+      >,
+      now: Date,
+      valid: boolean,
+    ) =>
+      prisma.$transaction(async (tx) => {
+        const result = await tx.organizerApplication.updateMany({
+          where: {
+            id: record.id,
+            userId: record.userId,
+            status: "APPROVED",
+            version: record.version,
+            activationExpiresAt: { gt: now },
+            activationAttempts: { lt: 5 },
+          },
+          data: valid
+            ? {
+                version: { increment: 1 },
+                status: "ACTIVE",
+                activatedAt: now,
+                activationHash: null,
+                activationExpiresAt: null,
+              }
+            : {
+                activationAttempts: { increment: 1 },
+                version: { increment: 1 },
+              },
+        });
+        if (valid && result.count === 1) {
+          // A successful activation provisions the application-owned tenant and
+          // its initial owner as a nested write in the same transaction.
+          await tx.organizerApplication.update({
+            where: { id: record.id },
+            data: {
+              approvedOrganization: {
+                create: {
+                  name: record.organization,
+                  contactEmail: record.contactEmail,
+                  memberships: {
+                    create: {
+                      role: "OWNER",
+                      user: { connect: { id: record.userId } },
+                    },
+                  },
+                },
+              },
+            },
+          });
+        }
+        return result;
       }),
   };
 }

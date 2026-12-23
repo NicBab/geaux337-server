@@ -1,0 +1,149 @@
+enum EventCategory {
+  MUSIC
+  FOOD
+  FESTIVALS
+  FAMILY
+  SPORTS
+  ARTS
+  NIGHTLIFE
+}
+
+enum EventStatus {
+  DRAFT
+  PENDING_REVIEW
+  PUBLISHED
+  REJECTED
+  UNPUBLISHED
+  CANCELLED
+  ARCHIVED
+}
+
+enum EventTicketMode {
+  NONE
+  EXTERNAL
+  NATIVE
+}
+
+enum EventPromotionPlan {
+  STANDARD
+  CATEGORY_1D
+  CATEGORY_3D
+  CATEGORY_7D
+  HOMEPAGE_1D
+}
+
+enum EventActorKind {
+  OWNER
+  ADMIN
+  SYSTEM
+}
+
+model Event {
+  id                     String               @id @default(uuid()) @db.Uuid
+  organizationId         String?              @db.Uuid
+  organization           Organization?        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  createdByUserId        String               @db.Uuid
+  createdBy              User                 @relation("EventAuthor", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  hostName               String
+  title                  String
+  description            String               @default("")
+  category               EventCategory
+  status                 EventStatus          @default(DRAFT)
+  startsAt               DateTime?
+  endsAt                 DateTime?
+  archiveAt              DateTime?
+  venueName              String               @default("")
+  address                String               @default("")
+  city                   String
+  ageInfo                String               @default("All ages")
+  imageUrl               String?
+  websiteUrl             String?
+  latitude               Float?
+  longitude              Float?
+  ticketMode             EventTicketMode      @default(NONE)
+  ticketUrl              String?
+  priceCents             Int                  @default(0)
+  capacity               Int?
+  maxPerOrder            Int?
+  requestedPromotionPlan EventPromotionPlan   @default(STANDARD)
+  publishedAt            DateTime?
+  version                Int                  @default(0)
+  createdAt              DateTime             @default(now())
+  updatedAt              DateTime             @updatedAt
+  statusHistory          EventStatusHistory[]
+  savedBy                SavedEvent[]
+  engagements            EventEngagement[]
+  promotions             EventPromotion[]
+
+  @@index([organizationId, status, startsAt])
+  @@index([status, archiveAt, startsAt])
+  @@index([status, category, city, startsAt])
+}
+
+model EventStatusHistory {
+  id             String         @id @default(uuid()) @db.Uuid
+  eventId        String         @db.Uuid
+  event          Event          @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  actorUserId    String?        @db.Uuid
+  actor          User?          @relation("EventStatusActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+  actorKind      EventActorKind
+  previousStatus EventStatus?
+  status         EventStatus
+  reason         String?
+  eventVersion   Int
+  createdAt      DateTime       @default(now())
+
+  @@unique([eventId, eventVersion])
+  @@index([eventId, createdAt])
+}
+
+// A favorite belongs to the consumer identity, independent of organization roles.
+model SavedEvent {
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+  eventId   String   @db.Uuid
+  event     Event    @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  createdAt DateTime @default(now())
+
+  @@id([userId, eventId])
+  @@index([eventId])
+}
+
+enum EventEngagementKind {
+  VIEW
+  SAVE
+  TICKET_CLICK
+}
+
+// No device identifier, IP address, user agent, or consumer identity is stored.
+model EventEngagement {
+  id        String              @id @default(uuid()) @db.Uuid
+  eventId   String              @db.Uuid
+  event     Event               @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  kind      EventEngagementKind
+  createdAt DateTime            @default(now())
+
+  @@index([eventId, kind])
+  @@index([createdAt, kind])
+}
+
+// Each grant is retained, including expired and revoked complimentary placements.
+model EventPromotion {
+  id               String             @id @default(uuid()) @db.Uuid
+  eventId          String             @db.Uuid
+  event            Event              @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  plan             EventPromotionPlan
+  eventVersion     Int
+  startsAt         DateTime
+  endsAt           DateTime
+  grantedByUserId  String             @db.Uuid
+  grantedBy        User               @relation("PromotionGrant", fields: [grantedByUserId], references: [id], onDelete: Restrict)
+  grantReason      String
+  revokedAt        DateTime?
+  revokedByUserId  String?            @db.Uuid
+  revokedBy        User?              @relation("PromotionRevocation", fields: [revokedByUserId], references: [id], onDelete: Restrict)
+  revocationReason String?
+
+  @@unique([eventId, eventVersion])
+  @@index([eventId, endsAt])
+}

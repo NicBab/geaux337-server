@@ -1,0 +1,107 @@
+import { Router, json, type ErrorRequestHandler } from "express";
+import { createGeocodingLimiter } from "../../middleware/rate-limit-geocoding.js";
+import { createEngagementLimiter } from "../../middleware/rate-limit-engagement.js";
+import { requireClerkSession } from "../../middleware/require-clerk-session.js";
+import type { SessionVerifier } from "../../platform/clerk.js";
+import { eventControllers } from "./events.controller.js";
+import type { EventService } from "./events.service.js";
+
+export function createEventRoutes(
+  service: EventService,
+  verify?: SessionVerifier,
+) {
+  const router = Router();
+  const controllers = eventControllers(service);
+  const session = requireClerkSession(verify);
+  const body = json({ limit: "64kb" });
+  router.get("/", controllers.publicList);
+  const telemetryLimit = createEngagementLimiter();
+  router.post("/activity", telemetryLimit, session, controllers.recordActivity);
+  router.post(
+    "/:id/engagement",
+    telemetryLimit,
+    json({ limit: "1kb" }),
+    controllers.trackEngagement,
+  );
+  const geocodingLimit = createGeocodingLimiter();
+  router.post(
+    "/admin/location-search",
+    session,
+    geocodingLimit,
+    json({ limit: "2kb" }),
+    controllers.adminLocationSearch,
+  );
+  router.post(
+    "/organizations/:organizationId/location-search",
+    session,
+    geocodingLimit,
+    json({ limit: "2kb" }),
+    controllers.organizationLocationSearch,
+  );
+  router.get("/admin/analytics", session, controllers.adminAnalytics);
+  router.get("/saved", session, controllers.savedList);
+  router.post("/:id/save", session, controllers.save);
+  router.post("/:id/unsave", session, controllers.unsave);
+  router.get("/admin", session, controllers.adminList);
+  router.post("/admin", session, body, controllers.adminCreate);
+  router.get("/admin/:id", session, controllers.adminDetail);
+  router.patch("/admin/:id", session, body, controllers.adminUpdate);
+  router.post("/admin/:id/moderate", session, body, controllers.moderate);
+  router.post(
+    "/admin/:id/promotion",
+    session,
+    body,
+    controllers.changePromotion,
+  );
+  router.get(
+    "/organizations/:organizationId",
+    session,
+    controllers.organizationList,
+  );
+  router.post(
+    "/organizations/:organizationId",
+    session,
+    body,
+    controllers.organizationCreate,
+  );
+  router.get(
+    "/organizations/:organizationId/:id",
+    session,
+    controllers.organizationDetail,
+  );
+  router.patch(
+    "/organizations/:organizationId/:id",
+    session,
+    body,
+    controllers.organizationUpdate,
+  );
+  router.post(
+    "/organizations/:organizationId/:id/cancel",
+    session,
+    body,
+    controllers.organizationCancel,
+  );
+  router.get("/:id", controllers.publicDetail);
+  const inputErrors: ErrorRequestHandler = (
+    error: unknown,
+    _req,
+    res,
+    next,
+  ) => {
+    if (typeof error === "object" && error !== null && "type" in error) {
+      if (error.type === "entity.too.large") {
+        res.status(413).json({
+          error: "Event request is too large. Use an HTTPS image URL.",
+        });
+        return;
+      }
+      if (error.type === "entity.parse.failed") {
+        res.status(400).json({ error: "Invalid JSON request" });
+        return;
+      }
+    }
+    next(error);
+  };
+  router.use(inputErrors);
+  return router;
+}

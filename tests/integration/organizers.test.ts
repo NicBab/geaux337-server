@@ -38,7 +38,9 @@ test(
     let sends = 0;
     let emails = 0;
     let acceptsSms = false;
-    let ownerPhone = "+15550101234";
+    const fictionalPhone = "+13375550101";
+    let ownerPhone = fictionalPhone;
+    let testDelivery = false;
     const service = createOrganizerService({
       repository,
       auth,
@@ -55,6 +57,7 @@ test(
         email: "example@example.test",
       }),
       notifications: {
+        isLocalTestRecipient: (to) => testDelivery && to === fictionalPhone,
         sms: async (to, body) => {
           assert.equal(to, ownerPhone);
           assert.match(body, /http:\/\/localhost:3001\/organizer\/activate/);
@@ -99,7 +102,11 @@ test(
         },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
-      return { status: response.status, body: await response.json() };
+      return {
+        status: response.status,
+        body: await response.json(),
+        cacheControl: response.headers.get("Cache-Control"),
+      };
     }
     const application = {
       organization: "Test studio",
@@ -110,6 +117,7 @@ test(
     };
     try {
       assert.equal((await http(null, "access")).status, 401);
+      assert.equal((await http(null, "resend", {})).status, 401);
       const initialOwner = await http("owner", "access");
       assert.equal(initialOwner.status, 200);
       assert.equal(initialOwner.body.platformAdmin, false);
@@ -146,6 +154,10 @@ test(
         "PENDING",
       );
       assert.equal(
+        await prisma.organization.count({ where: { applicationId: id } }),
+        0,
+      );
+      assert.equal(
         (await http("owner", "admin/" + id + "/approve", {})).status,
         403,
       );
@@ -159,13 +171,20 @@ test(
         ),
         true,
       );
+      testDelivery = true;
       const approved = await http("admin", "admin/" + id + "/approve", {});
       assert.equal(approved.status, 200);
       assert.equal(approved.body.smsAccepted, false);
+      assert.equal(approved.body.developmentCode, undefined);
+      testDelivery = false;
       assert.equal(sends, 1);
       assert.equal(
         (await http("owner", "access")).body.organizerStatus,
         "APPROVED",
+      );
+      assert.equal(
+        await prisma.organization.count({ where: { applicationId: id } }),
+        0,
       );
       assert.equal(
         (await http("admin", "admin/" + id + "/approve", {})).status,
@@ -182,7 +201,7 @@ test(
         (await http("owner", "activate", { code: initialCode })).status,
         403,
       );
-      ownerPhone = "+15550101234";
+      ownerPhone = fictionalPhone;
       const wrong = initialCode === "000000" ? "111111" : "000000";
       for (let i = 0; i < 5; i++)
         assert.equal(
@@ -198,7 +217,9 @@ test(
         data: { activationSentAt: new Date(Date.now() - 61000) },
       });
       acceptsSms = true;
-      assert.equal((await http("owner", "resend", {})).body.smsAccepted, true);
+      const liveResend = await http("owner", "resend", {});
+      assert.equal(liveResend.body.smsAccepted, true);
+      assert.equal(liveResend.body.developmentCode, undefined);
       assert.equal(sends, 2);
       const stored = await prisma.organizerApplication.findUniqueOrThrow({
         where: { id },
@@ -214,15 +235,30 @@ test(
         where: { id },
         data: { activationSentAt: new Date(Date.now() - 61000) },
       });
-      assert.equal((await http("owner", "resend", {})).body.smsAccepted, true);
+      testDelivery = true;
+      const unrelated = await http("stranger", "resend", {});
+      assert.equal(unrelated.status, 403);
+      assert.equal(unrelated.body.developmentCode, undefined);
+      ownerPhone = "+13375550102";
+      const mismatched = await http("owner", "resend", {});
+      assert.equal(mismatched.status, 403);
+      assert.equal(mismatched.body.developmentCode, undefined);
+      ownerPhone = fictionalPhone;
+      const preview = await http("owner", "resend", {});
+      assert.equal(preview.status, 200);
+      assert.equal(preview.body.smsAccepted, true);
+      assert.match(preview.body.developmentCode, /^\d{6}$/);
+      assert.equal(preview.body.developmentCode, code);
+      assert.equal(preview.cacheControl, "no-store");
       await prisma.organizerApplication.update({
         where: { id },
         data: { activationSentAt: new Date(Date.now() - 61000) },
       });
       assert.equal((await http("owner", "resend", {})).status, 429);
+      const testCode = preview.body.developmentCode;
       const results = await Promise.all([
-        http("owner", "activate", { code }),
-        http("owner", "activate", { code }),
+        http("owner", "activate", { code: testCode }),
+        http("owner", "activate", { code: testCode }),
       ]);
       assert.equal(results.filter((r) => r.status === 200).length, 1);
       assert.equal(
@@ -232,8 +268,25 @@ test(
       const activatedOwner = await http("owner", "access");
       assert.equal(activatedOwner.body.platformAdmin, false);
       assert.equal(activatedOwner.body.user.id, initialOwner.body.user.id);
+      const provisioned = await prisma.organization.findUniqueOrThrow({
+        where: { applicationId: id },
+        include: { memberships: true },
+      });
+      assert.equal(provisioned.name, application.organization);
+      assert.equal(provisioned.contactEmail, application.contact_email);
+      assert.equal(provisioned.memberships.length, 1);
+      assert.equal(provisioned.memberships[0]?.role, "OWNER");
+      assert.equal(
+        provisioned.memberships[0]?.userId,
+        initialOwner.body.user.id,
+      );
+      assert.equal(
+        await prisma.organization.count({ where: { applicationId: id } }),
+        1,
+      );
       assert.equal((await http("admin", "access")).body.platformAdmin, true);
       assert.equal((await http("owner", "activate", { code })).status, 403);
+      assert.equal((await http("owner", "resend", {})).status, 409);
       assert.equal(
         (await prisma.organizerApplication.findUniqueOrThrow({ where: { id } }))
           .activationHash,
@@ -282,12 +335,25 @@ test(
         JSON.stringify(adminList.body).includes("verifiedPhone"),
         false,
       );
+      assert.equal(
+        JSON.stringify(adminList.body).includes("developmentCode"),
+        false,
+      );
     } finally {
       await new Promise<void>((resolve, reject) =>
         server.close((error) => (error ? reject(error) : resolve())),
       );
+      const createdApplications = {
+        user: { clerkUserId: { in: Object.values(subjects) } },
+      };
+      await prisma.organizationMembership.deleteMany({
+        where: { organization: { application: createdApplications } },
+      });
+      await prisma.organization.deleteMany({
+        where: { application: createdApplications },
+      });
       await prisma.organizerApplication.deleteMany({
-        where: { user: { clerkUserId: { in: Object.values(subjects) } } },
+        where: createdApplications,
       });
       await prisma.user.deleteMany({
         where: { clerkUserId: { in: Object.values(subjects) } },

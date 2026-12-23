@@ -2,6 +2,7 @@ import { env } from "../config/env.js";
 
 export type Notifications = {
   sms: (to: string, body: string) => Promise<boolean>;
+  isLocalTestRecipient?: (to: string) => boolean;
   email: (to: string, subject: string, text: string) => Promise<boolean>;
 };
 
@@ -18,13 +19,16 @@ async function delivered(url: string, options: RequestInit) {
 }
 
 export function createNotifications(): Notifications {
+  const isLocalTestRecipient = (to: string) =>
+    Boolean(env.DEV_TEST_SMS_PHONE && to === env.DEV_TEST_SMS_PHONE);
   return {
+    isLocalTestRecipient,
     sms: async (to, body) => {
       // Explicitly enabled only for a single reserved fictional number, in
       // local development with Clerk test credentials (validated at startup).
       // Never send real SMS or print messages for other recipients in this mode.
       if (env.DEV_TEST_SMS_PHONE) {
-        if (to !== env.DEV_TEST_SMS_PHONE) return false;
+        if (!isLocalTestRecipient(to)) return false;
         console.info("[Geaux337 DEV SMS — fictional account only]", body);
         return true;
       }

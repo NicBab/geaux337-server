@@ -1,3 +1,6 @@
+import { createR2Storage } from "./platform/r2-storage.js";
+import { createImageRepository } from "./modules/events/images/images.repository.js";
+import { createImageService } from "./modules/events/images/images.service.js";
 import { createGeoapifyLocationSearch } from "./platform/geocoding.js";
 import { createEventRepository } from "./modules/events/events.repository.js";
 import { createEventService } from "./modules/events/events.service.js";
@@ -52,9 +55,28 @@ const organizationService = verifySession
       adminSubjects: env.PLATFORM_ADMIN_CLERK_USER_IDS,
     })
   : undefined;
+const r2Storage =
+  env.R2_ACCOUNT_ID &&
+  env.R2_ACCESS_KEY_ID &&
+  env.R2_SECRET_ACCESS_KEY &&
+  env.R2_PRIVATE_BUCKET &&
+  env.R2_PUBLIC_BUCKET &&
+  env.R2_PUBLIC_BASE_URL
+    ? createR2Storage({
+        accountId: env.R2_ACCOUNT_ID,
+        accessKeyId: env.R2_ACCESS_KEY_ID,
+        secretAccessKey: env.R2_SECRET_ACCESS_KEY,
+        privateBucket: env.R2_PRIVATE_BUCKET,
+        publicBucket: env.R2_PUBLIC_BUCKET,
+        publicBaseUrl: env.R2_PUBLIC_BASE_URL,
+      })
+    : undefined;
 const eventService = organizationService
   ? createEventService({
       repository: createEventRepository(prisma),
+      images: r2Storage
+        ? createImageService(createImageRepository(prisma), r2Storage)
+        : undefined,
       searchLocations: env.GEOAPIFY_API_KEY
         ? createGeoapifyLocationSearch(env.GEOAPIFY_API_KEY)
         : undefined,
@@ -107,6 +129,9 @@ const server = app.listen(env.PORT, env.HOST, () => {
   console.log(`Health: ${baseUrl}/api/v1/health`);
   console.log(
     `Clerk authentication: ${verifySession ? "configured" : "not configured"}`,
+  );
+  console.log(
+    `R2 image storage: ${r2Storage ? "configured (not yet verified)" : "not configured"}`,
   );
   if (env.DEV_TEST_SMS_PHONE)
     console.log(

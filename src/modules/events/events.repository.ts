@@ -16,6 +16,8 @@ import {
   writePromotion,
   adjustPromotion,
 } from "./promotions/promotions.repository.js";
+import { canAttachImage } from "./images/images.repository.js";
+import type { ImageFields } from "./images/images.types.js";
 import { createAnalyticsRepository } from "./analytics/analytics.repository.js";
 
 const publicFields = {
@@ -33,6 +35,8 @@ const publicFields = {
   city: true,
   ageInfo: true,
   imageUrl: true,
+  imageThumbnailUrl: true,
+  imageDetailUrl: true,
   websiteUrl: true,
   latitude: true,
   longitude: true,
@@ -44,6 +48,7 @@ const publicFields = {
 
 const managementFields = {
   ...publicFields,
+  imageId: true,
   organizationId: true,
   organization: {
     select: { applicationId: true, application: { select: { status: true } } },
@@ -169,7 +174,7 @@ export function createEventRepository(prisma: PrismaClient) {
     } catch (error) {
       if (
         error instanceof Prisma.PrismaClientKnownRequestError &&
-        error.code === "P2034"
+        ["P2034", "P2002"].includes(error.code)
       )
         return failure("conflict");
       throw error;
@@ -342,6 +347,11 @@ export function createEventRepository(prisma: PrismaClient) {
               })
             : null;
         if (scope.kind === "OWNER" && !organization) return failure("scope");
+        if (
+          content.imageId &&
+          !(await canAttachImage(tx, scope, content.imageId))
+        )
+          return failure("conflict");
         const event = await tx.event.create({
           data: {
             ...content,
@@ -396,6 +406,7 @@ export function createEventRepository(prisma: PrismaClient) {
       current: { id: string; version: number; status: EventDecision["status"] },
       changes: {
         content?: EventContent;
+        image?: ImageFields;
         hostName?: string;
         platformOnly?: boolean;
         decision: EventDecision;
@@ -404,6 +415,9 @@ export function createEventRepository(prisma: PrismaClient) {
     ) =>
       atomic(async (tx) => {
         if (scope.kind === "STAFF") return failure("scope");
+        const imageId = changes.image?.imageId ?? changes.content?.imageId;
+        if (imageId && !(await canAttachImage(tx, scope, imageId, current.id)))
+          return failure("conflict");
         // The membership scope, original version and status must still match at
         // mutation time; a stale form cannot override moderation or revocation.
         const result = await tx.event.updateMany({
@@ -423,6 +437,7 @@ export function createEventRepository(prisma: PrismaClient) {
           },
           data: {
             ...changes.content,
+            ...changes.image,
             ...(changes.hostName !== undefined
               ? { hostName: changes.hostName }
               : {}),

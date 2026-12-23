@@ -1,6 +1,7 @@
 import type { Request, RequestHandler } from "express";
 import type { z } from "zod";
 import { OrganizationError } from "../organizations/organizations.service.js";
+import { ImageError } from "./images/images.service.js";
 import { EventError, type EventService } from "./events.service.js";
 import {
   analyticsRangeSchema,
@@ -31,7 +32,7 @@ function parse<T>(schema: z.ZodType<T>, value: unknown): T {
   return result.data;
 }
 
-const id = (req: Request, key: "id" | "organizationId") =>
+const id = (req: Request, key: "id" | "organizationId" | "imageId") =>
   parse(eventIdSchema, req.params[key]);
 
 function respond(
@@ -43,7 +44,11 @@ function respond(
     try {
       res.status(status).json(await work(req));
     } catch (error) {
-      if (error instanceof EventError || error instanceof OrganizationError) {
+      if (
+        error instanceof EventError ||
+        error instanceof OrganizationError ||
+        error instanceof ImageError
+      ) {
         res.status(error.status).json({ error: error.message });
         return;
       }
@@ -64,7 +69,40 @@ function protectedResponse(
 }
 
 export function eventControllers(service: EventService) {
+  const imageBody = (req: Request) => {
+    if (!req.is("application/octet-stream"))
+      throw new ImageError(
+        415,
+        "Use application/octet-stream for image uploads.",
+      );
+    if (!Buffer.isBuffer(req.body) || !req.body.length)
+      throw new ImageError(400, "Upload a JPEG, PNG or WebP file.");
+    return req.body;
+  };
   return {
+    adminUploadImage: protectedResponse(
+      (subject, req) => service.adminUploadImage(subject, imageBody(req)),
+      201,
+    ),
+    organizationUploadImage: protectedResponse(
+      (subject, req) =>
+        service.organizationUploadImage(
+          subject,
+          id(req, "organizationId"),
+          imageBody(req),
+        ),
+      201,
+    ),
+    adminImagePreview: protectedResponse((subject, req) =>
+      service.adminImagePreview(subject, id(req, "imageId")),
+    ),
+    organizationImagePreview: protectedResponse((subject, req) =>
+      service.organizationImagePreview(
+        subject,
+        id(req, "organizationId"),
+        id(req, "imageId"),
+      ),
+    ),
     adminLocationSearch: protectedResponse((subject, req) =>
       service.adminLocationSearch(
         subject,

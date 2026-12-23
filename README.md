@@ -142,3 +142,23 @@ quota guard and upstream timeout bound individual requests; review distributed
 and daily quota controls before production. Missing or unavailable Geoapify does
 not prevent manual addresses or publication. Coordinates are optional pairs
 stored in the existing Event fields; no migration or automatic backfill is needed.
+
+## Managed event covers — Batch 23A (Cloudflare R2)
+
+Keep credentials in the server's untracked `.env`; add all six settings together:
+
+- `R2_ACCOUNT_ID`: Cloudflare account ID (not the S3 endpoint URL).
+- `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`: R2 S3 access credentials, scoped to both event-image buckets with object read/write access.
+- `R2_PRIVATE_BUCKET`: private bucket name (public access disabled).
+- `R2_PUBLIC_BUCKET`: separate public bucket name.
+- `R2_PUBLIC_BASE_URL`: HTTPS origin serving the public bucket, no path. An enabled r2.dev URL is for development only; production requires a custom domain.
+
+Do not use the Cloudflare management API token value as the S3 secret. Do not expose R2 credentials to any frontend or commit them to Git. With no R2 settings, external HTTPS links continue to work; partial configuration fails startup. Existing event rows remain valid. From the designated development machine run `npm ci`, `npm run db:validate`, `npm run db:deploy`, `npm run db:generate`, `npm run build`, then restart the API.
+
+Image uploads use an authenticated, scope-checked POST to `/api/v1/events/admin/images` or `/api/v1/events/organizations/:organizationId/images` with the raw file and `Content-Type: application/octet-stream`. Supported files are single-frame JPEG, PNG, and WebP, up to 10 MiB and 24 megapixels. The server checks the content, strips metadata and writes three WebP variants (up to 320, 800, and 1600 pixels on the longest edge; no enlargement). HEIC, SVG, animated images and arbitrary documents are not supported. GET on the corresponding `/images/:imageId` route returns an authenticated thumbnail preview; no private object URLs are sent to the browser. Only a staged image from the same uploader/scope, or an existing image attached to that event, can be used. Staged IDs are attachable for 24 hours. Uploaded covers use `imageId` and a null `imageUrl`; external links use a null `imageId` and HTTPS `imageUrl`.
+
+Publish copies optimized derivatives into a unique public prefix, then commits the event and its image URLs. Known rejected/conflicting writes clean up their attempted public copy. Explicit cancellation, unpublishing, rejection or replacement removes prior managed public objects on a best-effort basis; private derivatives and history remain. Archived or inactive organization listings are hidden from discovery, but previously shared public image URLs may remain accessible. Public caches may also retain a deleted object briefly. External linked images are not managed by R2. Do not upload confidential images as public event covers.
+
+Before production, implement orphan reconciliation/retention (including abandoned stages, replaced private covers, archived/disabled organization assets and ambiguous database/storage failures), monitoring/alerts and distributed quotas. Do not configure blanket time-based expiry on the private image prefix: published and draft events depend on these derivatives for future moderation and preview. The process-local upload and decoder concurrency limit, per-minute and per-user daily limits are development/single-process controls.
+
+With a separate migrated `TEST_DATABASE_URL`, run `npm run test:event-images` and `npm run test:events`. Image tests use actual Sharp decoding and PostgreSQL with an isolated in-memory object storage substitute; the configured live R2 credentials and bucket access must be verified by uploading, saving a draft, publishing, and loading discovery on the development machine.

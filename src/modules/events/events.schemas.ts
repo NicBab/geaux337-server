@@ -62,6 +62,7 @@ const content = z
     city: z.string().trim().min(1).max(100),
     ageInfo: z.string().trim().min(1).max(100).default("All ages"),
     imageUrl: optionalUrl,
+    imageId: z.uuid().nullable().optional(),
     websiteUrl: optionalUrl,
     latitude: z.number().finite().min(-90).max(90).nullable().default(null),
     longitude: z.number().finite().min(-180).max(180).nullable().default(null),

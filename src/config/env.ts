@@ -59,6 +59,26 @@ const schema = z
       .string()
       .regex(/^MG[a-fA-F0-9]{32}$/)
       .optional(),
+    R2_ACCOUNT_ID: z
+      .string()
+      .regex(/^[0-9a-f]{32}$/i)
+      .optional(),
+    R2_ACCESS_KEY_ID: z.string().trim().min(1).max(256).optional(),
+    R2_SECRET_ACCESS_KEY: z.string().trim().min(1).max(256).optional(),
+    R2_PRIVATE_BUCKET: z
+      .string()
+      .regex(/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/)
+      .optional(),
+    R2_PUBLIC_BUCKET: z
+      .string()
+      .regex(/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/)
+      .optional(),
+    R2_PUBLIC_BASE_URL: z
+      .string()
+      .trim()
+      .transform((value) => value.replace(/\/$/, ""))
+      .pipe(origin.refine((value) => value.startsWith("https://")))
+      .optional(),
     GEOAPIFY_API_KEY: z.string().trim().min(1).max(256).optional(),
     RESEND_API_KEY: z.string().min(1).optional(),
     EMAIL_FROM_ADDRESS: z.string().email().optional(),
@@ -82,6 +102,43 @@ const schema = z
       .pipe(z.array(origin).min(1)),
   })
   .superRefine((config, ctx) => {
+    const r2Fields = [
+      "R2_ACCOUNT_ID",
+      "R2_ACCESS_KEY_ID",
+      "R2_SECRET_ACCESS_KEY",
+      "R2_PRIVATE_BUCKET",
+      "R2_PUBLIC_BUCKET",
+      "R2_PUBLIC_BASE_URL",
+    ] as const;
+    if (r2Fields.some((key) => config[key])) {
+      for (const key of r2Fields)
+        if (!config[key])
+          ctx.addIssue({
+            code: "custom",
+            path: [key],
+            message: "Complete all six R2 settings",
+          });
+      if (
+        config.R2_PRIVATE_BUCKET &&
+        config.R2_PRIVATE_BUCKET === config.R2_PUBLIC_BUCKET
+      )
+        ctx.addIssue({
+          code: "custom",
+          path: ["R2_PUBLIC_BUCKET"],
+          message: "Private and public buckets must differ",
+        });
+      if (
+        config.NODE_ENV === "production" &&
+        config.R2_PUBLIC_BASE_URL &&
+        URL.canParse(config.R2_PUBLIC_BASE_URL) &&
+        new URL(config.R2_PUBLIC_BASE_URL).hostname.endsWith(".r2.dev")
+      )
+        ctx.addIssue({
+          code: "custom",
+          path: ["R2_PUBLIC_BASE_URL"],
+          message: "Use a production custom domain",
+        });
+    }
     if (config.DEV_TEST_SMS_PHONE) {
       const localClient =
         origin.safeParse(config.CLIENT_URL).success &&

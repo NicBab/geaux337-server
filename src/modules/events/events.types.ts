@@ -20,6 +20,8 @@ export type PublicEventList = z.infer<typeof publicEventListSchema>;
 export type ModerationInput = z.infer<typeof moderateEventSchema>;
 export type EventContent = Omit<EventInput, "intent"> & {
   archiveAt: Date | null;
+  imageThumbnailUrl?: string | null;
+  imageDetailUrl?: string | null;
 };
 export type EventScope =
   | { kind: "ADMIN"; userId: string }

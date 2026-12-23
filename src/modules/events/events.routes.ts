@@ -1,4 +1,6 @@
-import { Router, json, type ErrorRequestHandler } from "express";
+import { Router, json, raw, type ErrorRequestHandler } from "express";
+import { createImageUploadLimiter } from "../../middleware/rate-limit-image-upload.js";
+import { maxImageBytes } from "../../platform/image-processing.js";
 import { createGeocodingLimiter } from "../../middleware/rate-limit-geocoding.js";
 import { createEngagementLimiter } from "../../middleware/rate-limit-engagement.js";
 import { requireClerkSession } from "../../middleware/require-clerk-session.js";
@@ -37,6 +39,32 @@ export function createEventRoutes(
     geocodingLimit,
     json({ limit: "2kb" }),
     controllers.organizationLocationSearch,
+  );
+  const uploadLimit = createImageUploadLimiter();
+  const imageBody = raw({
+    type: "application/octet-stream",
+    limit: maxImageBytes,
+    inflate: false,
+  });
+  router.post(
+    "/admin/images",
+    session,
+    uploadLimit,
+    imageBody,
+    controllers.adminUploadImage,
+  );
+  router.get("/admin/images/:imageId", session, controllers.adminImagePreview);
+  router.post(
+    "/organizations/:organizationId/images",
+    session,
+    uploadLimit,
+    imageBody,
+    controllers.organizationUploadImage,
+  );
+  router.get(
+    "/organizations/:organizationId/images/:imageId",
+    session,
+    controllers.organizationImagePreview,
   );
   router.get("/admin/analytics", session, controllers.adminAnalytics);
   router.get("/saved", session, controllers.savedList);
@@ -91,8 +119,14 @@ export function createEventRoutes(
     if (typeof error === "object" && error !== null && "type" in error) {
       if (error.type === "entity.too.large") {
         res.status(413).json({
-          error: "Event request is too large. Use an HTTPS image URL.",
+          error: "Request is too large. Images must be 10 MB or less.",
         });
+        return;
+      }
+      if (error.type === "encoding.unsupported") {
+        res
+          .status(415)
+          .json({ error: "Compressed request bodies are not supported." });
         return;
       }
       if (error.type === "entity.parse.failed") {

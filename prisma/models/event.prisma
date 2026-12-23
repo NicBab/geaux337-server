@@ -57,6 +57,10 @@ model Event {
   city                   String
   ageInfo                String               @default("All ages")
   imageUrl               String?
+  imageId                String?              @unique @db.Uuid
+  image                  EventImage?          @relation(fields: [imageId], references: [id], onDelete: Restrict)
+  imageThumbnailUrl      String?
+  imageDetailUrl         String?
   websiteUrl             String?
   latitude               Float?
   longitude              Float?
@@ -146,4 +150,21 @@ model EventPromotion {
 
   @@unique([eventId, eventVersion])
   @@index([eventId, endsAt])
+}
+
+// Each upload has an immutable scoped identity and three processed private variants.
+model EventImage {
+  id               String        @id @default(uuid()) @db.Uuid
+  uploadedByUserId String        @db.Uuid
+  uploadedBy       User          @relation(fields: [uploadedByUserId], references: [id], onDelete: Restrict)
+  organizationId   String?       @db.Uuid
+  organization     Organization? @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  width            Int
+  height           Int
+  bytes            Int
+  createdAt        DateTime      @default(now())
+  event            Event?
+
+  @@index([uploadedByUserId, createdAt])
+  @@index([organizationId, createdAt])
 }

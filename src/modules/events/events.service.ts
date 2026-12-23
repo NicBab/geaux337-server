@@ -1,3 +1,13 @@
+import {
+  emptyImage,
+  ImageError,
+  type ImageService,
+} from "./images/images.service.js";
+import type {
+  CurrentImage,
+  ImageInput,
+  PreparedImage,
+} from "./images/images.types.js";
 import type { LocationSearch } from "../../platform/geocoding.js";
 import type { AuthService } from "../auth/auth.service.js";
 import {
@@ -246,6 +256,7 @@ export function createEventService(options: {
   adminSubjects: readonly string[];
   clock?: () => Date;
   searchLocations?: LocationSearch;
+  images?: ImageService;
 }) {
   const { repository, organizations, auth, adminSubjects } = options;
   const clock = options.clock ?? (() => new Date());
@@ -360,6 +371,37 @@ export function createEventService(options: {
     return undefined;
   }
 
+  function requireImages() {
+    if (!options.images)
+      throw new ImageError(503, "Image uploads are not configured.");
+    return options.images;
+  }
+  async function prepareCover(
+    scope: EventScope,
+    input: ImageInput,
+    publish: boolean,
+    current?: CurrentImage,
+  ): Promise<PreparedImage> {
+    if (options.images)
+      return options.images.prepare(scope, input, publish, current);
+    if (input.imageId || current?.imageId)
+      throw new ImageError(503, "Managed image storage unavailable.");
+    return {
+      fields: emptyImage(input.imageUrl),
+      rollback: async () => {},
+      committed: async () => {},
+    };
+  }
+  function hideCover(current: CurrentImage): PreparedImage | undefined {
+    if (!current.imageId) return undefined;
+    return (
+      options.images?.hide(current) ?? {
+        fields: { ...emptyImage(), imageId: current.imageId },
+        rollback: async () => {},
+        committed: async () => {},
+      }
+    );
+  }
   async function create(
     scope: EventScope,
     input: EventInput,
@@ -368,13 +410,18 @@ export function createEventService(options: {
     const now = clock();
     const content = normalize(input, now);
     const publish = input.intent === "PUBLISH";
+    const cover = await prepareCover(scope, input, publish);
     const result = await repository.create(
       scope,
-      content,
+      { ...content, ...cover.fields },
       decide(scope, publish ? "PUBLISHED" : "DRAFT", publish ? now : null),
       hostName,
     );
-    if ("error" in result) reject(result.error);
+    if ("error" in result) {
+      await cover.rollback();
+      reject(result.error);
+    }
+    await cover.committed();
     return { event: await managedDetail(scope, result.event, now) };
   }
 
@@ -400,8 +447,9 @@ export function createEventService(options: {
       );
     const content = normalize(input, now);
     const publish = input.intent === "PUBLISH";
+    const cover = await prepareCover(scope, input, publish, event);
     const result = await repository.update(scope, event, {
-      content,
+      content: { ...content, ...cover.fields },
       hostName,
       platformOnly: scope.kind === "ADMIN",
       promotionAdjustment: promotionAdjustment(
@@ -416,7 +464,11 @@ export function createEventService(options: {
         event.publishedAt ?? (publish ? now : null),
       ),
     });
-    if ("error" in result) reject(result.error);
+    if ("error" in result) {
+      await cover.rollback();
+      reject(result.error);
+    }
+    await cover.committed();
     return { event: await managedDetail(scope, result.event, now) };
   }
 
@@ -434,6 +486,30 @@ export function createEventService(options: {
   }
 
   return {
+    async adminUploadImage(subject: string, bytes: Buffer) {
+      const scope = await adminScope(subject);
+      return requireImages().upload(scope, bytes);
+    },
+    async organizationUploadImage(
+      subject: string,
+      organizationId: string,
+      bytes: Buffer,
+    ) {
+      const scope = await scopeFor(subject, organizationId, true);
+      return requireImages().upload(scope, bytes);
+    },
+    async adminImagePreview(subject: string, imageId: string) {
+      const scope = await adminScope(subject);
+      return requireImages().readPreview(scope, imageId);
+    },
+    async organizationImagePreview(
+      subject: string,
+      organizationId: string,
+      imageId: string,
+    ) {
+      const scope = await scopeFor(subject, organizationId, true);
+      return requireImages().readPreview(scope, imageId);
+    },
     async adminLocationSearch(
       subject: string,
       input: { address: string; city: string },
@@ -572,11 +648,14 @@ export function createEventService(options: {
         )
       )
         throw new EventError(409, "This event cannot be canceled");
+      const cover = hideCover(event);
       const result = await repository.update(scope, event, {
+        image: cover?.fields,
         decision: decide(scope, "CANCELLED", event.publishedAt),
         promotionAdjustment: promotionAdjustment(event, "CANCELLED", now),
       });
       if ("error" in result) reject(result.error);
+      await cover?.committed();
       return { event: await managedDetail(scope, result.event, now) };
     },
     async adminList(subject: string, input: ManagementEventList) {
@@ -700,7 +779,19 @@ export function createEventService(options: {
           next = "CANCELLED";
           break;
       }
+      const cover =
+        next === "PUBLISHED" && event.imageId
+          ? await prepareCover(
+              scope,
+              { imageId: event.imageId, imageUrl: null },
+              true,
+              event,
+            )
+          : next !== "PUBLISHED"
+            ? hideCover(event)
+            : undefined;
       const result = await repository.update(scope, event, {
+        image: cover?.fields,
         promotionAdjustment: promotionAdjustment(event, next, now),
         decision: decide(
           scope,
@@ -709,7 +800,11 @@ export function createEventService(options: {
           input.reason,
         ),
       });
-      if ("error" in result) reject(result.error);
+      if ("error" in result) {
+        await cover?.rollback();
+        reject(result.error);
+      }
+      await cover?.committed();
       return { event: await managedDetail(scope, result.event, now) };
     },
   };

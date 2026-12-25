@@ -1,3 +1,4 @@
+import { createContactService } from "./modules/contact/contact.service.js";
 import { createR2Storage } from "./platform/r2-storage.js";
 import { createImageRepository } from "./modules/events/images/images.repository.js";
 import { createImageService } from "./modules/events/images/images.service.js";
@@ -110,6 +111,13 @@ const clientService =
 const databaseProbe = createDatabaseProbe(prisma);
 const app = createApp({
   databaseProbe,
+  contactService: createContactService({
+    notifications: createNotifications(),
+    contactTo: env.EMAIL_CONTACT_TO,
+    supportTo: env.EMAIL_REPLY_TO,
+    organizersTo: env.EMAIL_ORGANIZERS_TO,
+    billingTo: env.EMAIL_BILLING_TO,
+  }),
   authService,
   organizerService,
   organizationService,
@@ -134,6 +142,9 @@ const server = app.listen(env.PORT, env.HOST, () => {
   );
   console.log(
     `R2 image storage: ${r2Storage ? "configured (not yet verified)" : "not configured"}`,
+  );
+  console.log(
+    `Contact email: ${env.RESEND_API_KEY ? "configured (delivery not yet verified)" : "not configured"}`,
   );
   if (env.DEV_TEST_SMS_PHONE)
     console.log(

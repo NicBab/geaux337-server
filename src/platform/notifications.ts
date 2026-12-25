@@ -3,7 +3,12 @@ import { env } from "../config/env.js";
 export type Notifications = {
   sms: (to: string, body: string) => Promise<boolean>;
   isLocalTestRecipient?: (to: string) => boolean;
-  email: (to: string, subject: string, text: string) => Promise<boolean>;
+  email: (
+    to: string,
+    subject: string,
+    text: string,
+    replyTo?: string,
+  ) => Promise<boolean>;
 };
 
 async function delivered(url: string, options: RequestInit) {
@@ -58,7 +63,7 @@ export function createNotifications(): Notifications {
         },
       );
     },
-    email: async (to, subject, text) => {
+    email: async (to, subject, text, replyTo) => {
       if (!env.RESEND_API_KEY || !env.EMAIL_FROM_ADDRESS) return false;
       return delivered("https://api.resend.com/emails", {
         method: "POST",
@@ -71,6 +76,7 @@ export function createNotifications(): Notifications {
           to: [to],
           subject,
           text,
+          reply_to: replyTo ?? env.EMAIL_REPLY_TO,
         }),
       });
     },

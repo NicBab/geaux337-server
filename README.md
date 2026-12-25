@@ -170,3 +170,21 @@ The platform administrator can grant any existing paid-plan placement as a compl
 For local testing only, set `PROMOTIONS_DEV_MODE=true` in the server's existing `.env` with `NODE_ENV=development` and loopback HOST (127.0.0.1 or ::1). Production, test, and non-loopback configuration reject the enabled flag. An approved organizer's first publication or changed non-standard request activates a development-only placement; selecting standard removes an active development placement. An ordinary edit does not renew a previously granted or revoked promotion. To test a previously selected plan after revocation, save a different selection first. In development mode a changed non-standard selection can replace an existing complimentary grant; in normal mode organizer requests never replace an administrator grant. All development grants are excluded from public placement when the flag is off, even if the database is reused. No Stripe payment or charge occurs.
 
 Apply the additive migration before restarting. Existing complimentary grants are unchanged. Run `npm run test:events` and `npm run test:event-images` against a separately migrated test database.
+
+## Marketing contact form (23C)
+
+`POST /api/v1/contact` accepts JSON from configured Geaux337 origins. It validates
+input, applies bounded process-local quotas, and sends plain-text messages
+through the existing Resend transport. The visitor's address is the Reply-To,
+never the From. General/press/partners/merch/event tips route to contact;
+organizer help, account support and billing route to their configured aliases.
+No provider key or recipient selection is exposed to the browser. HTTP 202
+means Resend accepted the submission, not proof of inbox delivery.
+
+In the existing private server .env, preserve RESEND_API_KEY and set
+EMAIL_FROM_ADDRESS=noreply@mail.geaux337.com (the older EMAIL_FROM suggestion is
+not the configuration field used by the server). Add the four recipient values
+shown in .env.example and ensure http://localhost:3000 is in
+CLERK_AUTHORIZED_PARTIES. No database migration is needed. Before public
+deployment, configure proxy-aware edge request rate limiting and bot protection
+with the real deployment topology; the application limiter is process-local.

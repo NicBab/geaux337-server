@@ -1,3 +1,5 @@
+import { createContactRoutes } from "./modules/contact/contact.routes.js";
+import type { ContactService } from "./modules/contact/contact.service.js";
 import { createEventRoutes } from "./modules/events/events.routes.js";
 import type { EventService } from "./modules/events/events.service.js";
 import type { StaffService } from "./modules/organizations/staff/staff.service.js";
@@ -27,6 +29,7 @@ export function createApp(options: {
   staffService?: StaffService;
   clientService?: ClientService;
   eventService?: EventService;
+  contactService?: ContactService;
   authorizedParties: string[];
 }) {
   const app = express();
@@ -68,6 +71,11 @@ export function createApp(options: {
     app.use(
       "/api/v1/events",
       createEventRoutes(options.eventService, options.verifySession),
+    );
+  if (options.contactService)
+    app.use(
+      "/api/v1/contact",
+      createContactRoutes(options.contactService, options.authorizedParties),
     );
   app.use(notFound);
   app.use(errorHandler);

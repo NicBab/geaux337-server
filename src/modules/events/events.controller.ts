@@ -9,6 +9,7 @@ import {
   engagementSchema,
   cancelEventSchema,
   createAdminEventSchema,
+  createCategorySchema,
   createEventSchema,
   eventIdSchema,
   managementEventListSchema,
@@ -115,6 +116,15 @@ export function eventControllers(service: EventService) {
         id(req, "organizationId"),
         parse(locationSearchSchema, req.body),
       ),
+    ),
+    listCategories: respond(() => service.listCategories()),
+    createCategory: protectedResponse(
+      (subject, req) =>
+        service.createCategory(
+          subject,
+          parse(createCategorySchema, req.body).label,
+        ),
+      201,
     ),
     publicList: respond((req) =>
       service.publicList(parse(publicEventListSchema, req.query)),

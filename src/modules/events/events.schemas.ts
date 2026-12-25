@@ -31,15 +31,14 @@ const https = z
     }
   }, "Use a public HTTPS URL without credentials");
 const optionalUrl = https.nullable().default(null);
-const categories = [
-  "MUSIC",
-  "FOOD",
-  "FESTIVALS",
-  "FAMILY",
-  "SPORTS",
-  "ARTS",
-  "NIGHTLIFE",
-] as const;
+const category = z
+  .string()
+  .max(64)
+  .regex(/^[A-Z0-9]+(?:_[A-Z0-9]+)*$/)
+  .refine((value) => value !== "ALL");
+export const createCategorySchema = z
+  .object({ label: z.string().trim().min(2).max(60) })
+  .strict();
 const lifecycleStatuses = [
   "DRAFT",
   "PENDING_REVIEW",
@@ -54,7 +53,7 @@ const content = z
   .object({
     title: z.string().trim().min(1).max(160),
     description: z.string().trim().max(8000).default(""),
-    category: z.enum(categories),
+    category: category,
     startsAt: optionalInstant,
     endsAt: optionalInstant,
     venueName: z.string().trim().max(200).default(""),
@@ -108,7 +107,7 @@ const filters = z
     pageSize: z.coerce.number().int().min(1).max(100).default(50),
     search: z.string().trim().max(200).default(""),
     city: z.string().trim().min(1).max(100).optional(),
-    category: z.enum(categories).optional(),
+    category: category.optional(),
   })
   .strict();
 

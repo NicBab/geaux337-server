@@ -207,9 +207,10 @@ function publicView(
   now: Date,
   developmentPromotions: boolean,
 ) {
-  const { promotions, ...record } = event;
+  const { promotions, categoryRecord, ...record } = event;
   return {
     ...record,
+    categoryLabel: categoryRecord.label,
     status: displayStatus(event, now),
     promotion: activePromotion(
       event,
@@ -225,7 +226,8 @@ function managementView(
   metrics: EventMetricCounts | null,
   developmentPromotions: boolean,
 ) {
-  const { statusHistory, organization, promotions, ...record } = event;
+  const { statusHistory, organization, promotions, categoryRecord, ...record } =
+    event;
   const eligible = isPromotionEligible(
     event,
     now,
@@ -234,6 +236,7 @@ function managementView(
   );
   return {
     ...record,
+    categoryLabel: categoryRecord.label,
     metrics,
     promotionEligible: eligible,
     promotionGrant: managementPromotion(
@@ -473,6 +476,8 @@ export function createEventService(options: {
   ) {
     const now = clock();
     const content = normalize(input, now);
+    if (!(await repository.categoryExists(content.category)))
+      throw new EventError(400, "Select an existing event category");
     const publish = input.intent === "PUBLISH";
     const cover = await prepareCover(scope, input, publish);
     const result = await repository.create(
@@ -511,6 +516,8 @@ export function createEventService(options: {
         "A published event cannot be saved as a draft. Edit and publish or cancel it.",
       );
     const content = normalize(input, now);
+    if (!(await repository.categoryExists(content.category)))
+      throw new EventError(400, "Select an existing event category");
     const publish = input.intent === "PUBLISH";
     const cover = await prepareCover(scope, input, publish, event);
     const result = await repository.update(scope, event, {
@@ -552,6 +559,27 @@ export function createEventService(options: {
   }
 
   return {
+    async listCategories() {
+      return { categories: await repository.listCategories() };
+    },
+    async createCategory(subject: string, label: string) {
+      await adminScope(subject);
+      const id = label
+        .normalize("NFKD")
+        .replace(/\p{Mark}/gu, "")
+        .toUpperCase()
+        .replace(/[^A-Z0-9]+/g, "_")
+        .replace(/^_+|_+$/g, "");
+      if (!id || id === "ALL" || id.length > 64)
+        throw new EventError(
+          400,
+          "Choose a category name containing letters or numbers, other than All",
+        );
+      const category = await repository.createCategory(id, label);
+      if (!category)
+        throw new EventError(409, "A category with that name already exists");
+      return { category };
+    },
     async adminUploadImage(subject: string, bytes: Buffer) {
       const scope = await adminScope(subject);
       return requireImages().upload(scope, bytes);

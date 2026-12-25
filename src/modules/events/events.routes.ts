@@ -17,6 +17,8 @@ export function createEventRoutes(
   const session = requireClerkSession(verify);
   const body = json({ limit: "64kb" });
   router.get("/", controllers.publicList);
+  router.get("/categories", controllers.listCategories);
+  router.post("/admin/categories", session, body, controllers.createCategory);
   const telemetryLimit = createEngagementLimiter();
   router.post("/activity", telemetryLimit, session, controllers.recordActivity);
   router.post(

@@ -1761,6 +1761,90 @@ test(
           assert.equal((await dev.publicDetail(id)).event.promotion, null);
         },
       );
+      await t.test(
+        "admin-managed categories are persisted, public, usable by both publishers and protected",
+        async () => {
+          now = new Date("2026-12-22T16:00:00Z");
+          const label = "Workshops " + suffix;
+          const key = "WORKSHOPS_" + suffix.toUpperCase();
+          const before = await http(null, "/categories");
+          assert.equal(before.status, 200);
+          assert.ok(
+            before.body.categories.some(
+              (row: { id: string }) => row.id === "ARTS",
+            ),
+          );
+          assert.equal(
+            (await http(null, "/admin/categories", "POST", { label })).status,
+            401,
+          );
+          assert.equal(
+            (await http("owner", "/admin/categories", "POST", { label }))
+              .status,
+            403,
+          );
+          assert.equal(
+            (await http("admin", "/admin/categories", "POST", { label: "All" }))
+              .status,
+            400,
+          );
+          const created = await http("admin", "/admin/categories", "POST", {
+            label,
+          });
+          assert.equal(created.status, 201, JSON.stringify(created.body));
+          assert.deepEqual(created.body.category, { id: key, label });
+          assert.equal(
+            (
+              await http("admin", "/admin/categories", "POST", {
+                label: label.toUpperCase(),
+              })
+            ).status,
+            409,
+          );
+          const after = await http(null, "/categories");
+          assert.ok(
+            after.body.categories.some((row: { id: string }) => row.id === key),
+          );
+          assert.equal(
+            (
+              await http("owner", firstPath, "POST", {
+                ...draft,
+                category: "NONEXISTENT",
+              })
+            ).status,
+            400,
+          );
+          const adminEvent = await http("admin", "/admin", "POST", {
+            ...published,
+            title: "Admin workshop " + suffix,
+            category: key,
+            hostName: "Geaux337",
+          });
+          assert.equal(adminEvent.status, 201, JSON.stringify(adminEvent.body));
+          const organizerEvent = await http("owner", firstPath, "POST", {
+            ...published,
+            title: "Organizer workshop " + suffix,
+            category: key,
+          });
+          assert.equal(
+            organizerEvent.status,
+            201,
+            JSON.stringify(organizerEvent.body),
+          );
+          const feed = await http(null, "?category=" + key);
+          assert.equal(feed.body.total, 2);
+          assert.ok(
+            feed.body.events.every(
+              (row: { categoryLabel: string }) => row.categoryLabel === label,
+            ),
+          );
+          assert.equal(
+            (await http(null, "/" + adminEvent.body.event.id)).body.event
+              .categoryLabel,
+            label,
+          );
+        },
+      );
     } finally {
       await new Promise<void>((resolve, reject) =>
         server.close((error) => (error ? reject(error) : resolve())),
@@ -1781,6 +1865,9 @@ test(
         where: { event: { createdBy: users } },
       });
       await prisma.event.deleteMany({ where: { createdBy: users } });
+      await prisma.eventCategory.deleteMany({
+        where: { id: "WORKSHOPS_" + suffix.toUpperCase() },
+      });
       await prisma.organizationMembership.deleteMany({
         where: { organization: { application: applications } },
       });

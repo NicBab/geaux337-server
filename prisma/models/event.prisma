@@ -1,11 +1,9 @@
-enum EventCategory {
-  MUSIC
-  FOOD
-  FESTIVALS
-  FAMILY
-  SPORTS
-  ARTS
-  NIGHTLIFE
+model EventCategory {
+  id        String   @id
+  label     String   @unique
+  sortOrder Int      @default(1000)
+  createdAt DateTime @default(now())
+  events    Event[]
 }
 
 enum EventStatus {
@@ -47,7 +45,8 @@ model Event {
   hostName               String
   title                  String
   description            String               @default("")
-  category               EventCategory
+  category               String
+  categoryRecord         EventCategory        @relation(fields: [category], references: [id], onDelete: Restrict)
   status                 EventStatus          @default(DRAFT)
   startsAt               DateTime?
   endsAt                 DateTime?

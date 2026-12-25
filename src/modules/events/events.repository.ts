@@ -26,6 +26,7 @@ const publicFields = {
   title: true,
   description: true,
   category: true,
+  categoryRecord: { select: { label: true } },
   status: true,
   startsAt: true,
   endsAt: true,
@@ -182,6 +183,33 @@ export function createEventRepository(prisma: PrismaClient) {
   }
 
   return {
+    listCategories: () =>
+      prisma.eventCategory.findMany({
+        select: { id: true, label: true },
+        orderBy: [{ sortOrder: "asc" }, { label: "asc" }],
+      }),
+    categoryExists: async (id: string) =>
+      Boolean(
+        await prisma.eventCategory.findUnique({
+          where: { id },
+          select: { id: true },
+        }),
+      ),
+    createCategory: async (id: string, label: string) => {
+      try {
+        return await prisma.eventCategory.create({
+          data: { id, label },
+          select: { id: true, label: true },
+        });
+      } catch (error) {
+        if (
+          error instanceof Prisma.PrismaClientKnownRequestError &&
+          error.code === "P2002"
+        )
+          return null;
+        throw error;
+      }
+    },
     engagementCounts: (scope: EventScope, ids: string[]) =>
       analytics.counts(eventScope(scope), ids),
     dailyAnalytics: analytics.daily,

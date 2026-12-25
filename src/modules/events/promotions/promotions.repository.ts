@@ -10,25 +10,36 @@ export const promotionSelection = {
     startsAt: true,
     endsAt: true,
     revokedAt: true,
+    developmentOnly: true,
   },
 } as const satisfies Prisma.Event$promotionsArgs;
 
-export function writePromotion(
+export async function writePromotion(
   tx: Prisma.TransactionClient,
   event: { id: string; version: number },
   actorUserId: string,
   change: PromotionChange,
 ) {
   if (change.action === "GRANT") {
+    if (change.replacePromotionId)
+      await tx.eventPromotion.update({
+        where: { id: change.replacePromotionId, eventId: event.id },
+        data: {
+          revokedAt: change.startsAt,
+          revokedByUserId: actorUserId,
+          revocationReason: change.reason,
+        },
+      });
     return tx.eventPromotion.create({
       data: {
         eventId: event.id,
-        eventVersion: event.version + 1,
+        eventVersion: event.version,
         plan: change.plan,
         startsAt: change.startsAt,
         endsAt: change.endsAt,
         grantedByUserId: actorUserId,
         grantReason: change.reason,
+        developmentOnly: change.developmentOnly ?? false,
       },
     });
   }

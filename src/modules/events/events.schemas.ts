@@ -140,10 +140,26 @@ export const analyticsRangeSchema = z
 export const promotionActionSchema = z
   .object({
     version,
-    action: z.enum(["GRANT", "REVOKE"]),
+    action: z.enum(["GRANT", "MODIFY", "REVOKE"]),
     reason: z.string().trim().min(1).max(500),
+    plan: z
+      .enum(["CATEGORY_1D", "CATEGORY_3D", "CATEGORY_7D", "HOMEPAGE_1D"])
+      .optional(),
+    durationHours: z.number().int().min(1).max(168).optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((input, ctx) => {
+    if (
+      (input.action === "REVOKE" && (input.plan || input.durationHours)) ||
+      (input.action === "MODIFY" && !input.plan)
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["plan"],
+        message:
+          "Select a plan when modifying; revocation accepts no plan or duration",
+      });
+  });
 
 export const locationSearchSchema = z
   .object({

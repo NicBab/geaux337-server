@@ -333,6 +333,7 @@ export function createEventRepository(prisma: PrismaClient) {
       content: EventContent,
       decision: EventDecision,
       hostName: string | null,
+      promotion?: PromotionChange,
     ) =>
       atomic(async (tx) => {
         if (scope.kind === "STAFF") return failure("scope");
@@ -372,6 +373,15 @@ export function createEventRepository(prisma: PrismaClient) {
           },
           select: decisionFields,
         });
+        if (promotion) {
+          await writePromotion(tx, event, scope.userId, promotion);
+          return {
+            event: await tx.event.findUniqueOrThrow({
+              where: { id: event.id },
+              select: decisionFields,
+            }),
+          };
+        }
         return { event };
       }),
 
@@ -393,7 +403,12 @@ export function createEventRepository(prisma: PrismaClient) {
           data: { version: { increment: 1 } },
         });
         if (!changed.count) return failure("conflict");
-        await writePromotion(tx, current, scope.userId, change);
+        await writePromotion(
+          tx,
+          { ...current, version: current.version + 1 },
+          scope.userId,
+          change,
+        );
         const event = await tx.event.findUniqueOrThrow({
           where: { id: current.id },
           select: decisionFields,
@@ -411,6 +426,7 @@ export function createEventRepository(prisma: PrismaClient) {
         platformOnly?: boolean;
         decision: EventDecision;
         promotionAdjustment?: { adjustment: PromotionAdjustment; now: Date };
+        promotion?: PromotionChange;
       },
     ) =>
       atomic(async (tx) => {
@@ -447,7 +463,14 @@ export function createEventRepository(prisma: PrismaClient) {
           },
         });
         if (!result.count) return failure("conflict");
-        if (changes.promotionAdjustment) {
+        if (changes.promotion) {
+          await writePromotion(
+            tx,
+            { ...current, version: current.version + 1 },
+            scope.userId,
+            changes.promotion,
+          );
+        } else if (changes.promotionAdjustment) {
           await adjustPromotion(
             tx,
             current.id,

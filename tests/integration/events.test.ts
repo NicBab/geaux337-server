@@ -10,6 +10,7 @@ import { createAuthRepository } from "../../src/modules/auth/auth.repository.js"
 import { createAuthService } from "../../src/modules/auth/auth.service.js";
 import { createOrganizationRepository } from "../../src/modules/organizations/organizations.repository.js";
 import { createOrganizationService } from "../../src/modules/organizations/organizations.service.js";
+import { createEventSchema } from "../../src/modules/events/events.schemas.js";
 import { createEventRepository } from "../../src/modules/events/events.repository.js";
 import {
   createEventService,
@@ -1286,7 +1287,8 @@ test(
           for (const extra of [
             { reason: " " },
             { version: -1 },
-            { plan: "HOMEPAGE_1D" },
+            { plan: "STANDARD" },
+            { durationHours: 169 },
             { paid: true },
             { endsAt: "2029-01-01" },
           ]) {
@@ -1616,6 +1618,147 @@ test(
               .status,
             "EXPIRED",
           );
+        },
+      );
+      await t.test(
+        "administrator can grant any placement, modify duration and revoke",
+        async () => {
+          now = new Date("2026-12-22T16:00:00Z");
+          const item = await http("owner", firstPath, "POST", {
+            ...published,
+            requestedPromotionPlan: "STANDARD",
+            endsAt: "2026-12-27T04:00:00Z",
+          });
+          assert.equal(item.status, 201);
+          const id = item.body.event.id;
+          const url = "/admin/" + id + "/promotion";
+          const grant = await http("admin", url, "POST", {
+            action: "GRANT",
+            plan: "HOMEPAGE_1D",
+            durationHours: 48,
+            reason: "Homepage trial",
+            version: 0,
+          });
+          assert.equal(grant.status, 200, JSON.stringify(grant.body));
+          assert.equal(
+            grant.body.event.promotionGrant.endsAt,
+            "2026-12-24T16:00:00.000Z",
+          );
+          assert.equal(
+            (await http(null, "/" + id)).body.event.promotion.placement,
+            "homepage",
+          );
+          const modify = await http("admin", url, "POST", {
+            action: "MODIFY",
+            plan: "CATEGORY_1D",
+            durationHours: 72,
+            reason: "Change placement",
+            version: 1,
+          });
+          assert.equal(modify.status, 200, JSON.stringify(modify.body));
+          assert.equal(
+            (await http(null, "/" + id)).body.event.promotion.placement,
+            "category",
+          );
+          assert.equal(
+            await prisma.eventPromotion.count({
+              where: { eventId: id, revokedAt: { not: null } },
+            }),
+            1,
+          );
+          assert.equal(
+            (
+              await http("admin", url, "POST", {
+                action: "REVOKE",
+                reason: "Done",
+                version: 2,
+              })
+            ).status,
+            200,
+          );
+          assert.equal((await http(null, "/" + id)).body.event.promotion, null);
+        },
+      );
+      await t.test(
+        "development grants activate on publication and changed selection but never appear with mode disabled",
+        async () => {
+          now = new Date("2026-12-22T16:00:00Z");
+          const dev = createEventService({
+            repository: createEventRepository(prisma),
+            organizations,
+            auth,
+            adminSubjects: [subjects.admin],
+            clock: () => new Date(now),
+            developmentPromotions: true,
+          });
+          const content = createEventSchema.parse({
+            ...published,
+            endsAt: "2026-12-27T04:00:00Z",
+            requestedPromotionPlan: "CATEGORY_1D",
+          });
+          const created = await dev.createOrganizationEvent(
+            subjects.owner,
+            first.id,
+            content,
+          );
+          const id = created.event.id;
+          assert.equal(created.event.promotionGrant?.source, "DEVELOPMENT");
+          assert.equal(
+            (await dev.publicDetail(id)).event.promotion?.placement,
+            "category",
+          );
+          assert.equal((await http(null, "/" + id)).body.event.promotion, null);
+          const changed = await dev.updateOrganizationEvent(
+            subjects.owner,
+            first.id,
+            id,
+            {
+              ...content,
+              requestedPromotionPlan: "HOMEPAGE_1D",
+              version: created.event.version,
+            },
+          );
+          assert.equal(
+            (await dev.publicDetail(id)).event.promotion?.placement,
+            "homepage",
+          );
+          assert.equal(
+            await prisma.eventPromotion.count({
+              where: { eventId: id, revokedAt: null },
+            }),
+            1,
+          );
+          const same = await dev.updateOrganizationEvent(
+            subjects.owner,
+            first.id,
+            id,
+            {
+              ...content,
+              requestedPromotionPlan: "HOMEPAGE_1D",
+              version: changed.event.version,
+            },
+          );
+          assert.equal(
+            await prisma.eventPromotion.count({ where: { eventId: id } }),
+            2,
+          );
+          const revoked = await http(
+            "admin",
+            "/admin/" + id + "/promotion",
+            "POST",
+            {
+              action: "REVOKE",
+              version: same.event.version,
+              reason: "Stop test",
+            },
+          );
+          assert.equal(revoked.status, 200);
+          await dev.updateOrganizationEvent(subjects.owner, first.id, id, {
+            ...content,
+            requestedPromotionPlan: "HOMEPAGE_1D",
+            version: revoked.body.event.version,
+          });
+          assert.equal((await dev.publicDetail(id)).event.promotion, null);
         },
       );
     } finally {

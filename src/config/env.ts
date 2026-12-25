@@ -29,6 +29,7 @@ const schema = z
     NODE_ENV: z
       .enum(["development", "test", "production"])
       .default("development"),
+    PROMOTIONS_DEV_MODE: z.enum(["true", "false"]).default("false"),
     HOST: z.string().min(1).default("127.0.0.1"),
     PORT: z.coerce.number().int().min(1).max(65535).default(5001),
     DATABASE_URL: postgresUrl,
@@ -102,6 +103,16 @@ const schema = z
       .pipe(z.array(origin).min(1)),
   })
   .superRefine((config, ctx) => {
+    if (
+      config.PROMOTIONS_DEV_MODE === "true" &&
+      (config.NODE_ENV !== "development" ||
+        !["127.0.0.1", "::1"].includes(config.HOST))
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["PROMOTIONS_DEV_MODE"],
+        message: "Development promotions require a local development server",
+      });
     const r2Fields = [
       "R2_ACCOUNT_ID",
       "R2_ACCESS_KEY_ID",

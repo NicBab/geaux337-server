@@ -21,9 +21,10 @@ export function promotionEnd(
   plan: ComplimentaryPlan,
   now: Date,
   eventEnd: Date,
+  durationHours = planHours[plan],
 ) {
   return new Date(
-    Math.min(now.getTime() + planHours[plan] * 3600_000, eventEnd.getTime()),
+    Math.min(now.getTime() + durationHours * 3600_000, eventEnd.getTime()),
   );
 }
 
@@ -63,8 +64,10 @@ export function activePromotion(
   event: Eligibility,
   promotion: PromotionWindow | undefined,
   now: Date,
+  developmentPromotions = false,
 ) {
   if (
+    (promotion?.developmentOnly && !developmentPromotions) ||
     !event.endsAt ||
     !isPromotionEligible(event, now) ||
     !isOpenPromotion(promotion, now) ||
@@ -87,13 +90,16 @@ export function managementPromotion(
   promotion: PromotionWindow | undefined,
   eligible: boolean,
   now: Date,
+  developmentPromotions = false,
 ) {
   if (!promotion) return null;
   const status = promotion.revokedAt
     ? "REVOKED"
     : promotion.endsAt <= now
       ? "EXPIRED"
-      : !eligible || promotion.startsAt > now
+      : !eligible ||
+          promotion.startsAt > now ||
+          (promotion.developmentOnly && !developmentPromotions)
         ? "INACTIVE"
         : "ACTIVE";
   return {
@@ -101,6 +107,8 @@ export function managementPromotion(
     startsAt: promotion.startsAt,
     endsAt: promotion.endsAt,
     status,
-    source: "COMPLIMENTARY" as const,
+    source: promotion.developmentOnly
+      ? ("DEVELOPMENT" as const)
+      : ("COMPLIMENTARY" as const),
   };
 }

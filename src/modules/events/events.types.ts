@@ -62,6 +62,7 @@ export type PromotionWindow = {
   startsAt: Date;
   endsAt: Date;
   revokedAt: Date | null;
+  developmentOnly: boolean;
 };
 export type PromotionChange =
   | {
@@ -70,6 +71,8 @@ export type PromotionChange =
       startsAt: Date;
       endsAt: Date;
       reason: string;
+      developmentOnly?: boolean;
+      replacePromotionId?: string;
     }
   | { action: "REVOKE"; promotionId: string; revokedAt: Date; reason: string };
 export type PromotionAdjustment =

@@ -74,6 +74,8 @@ const r2Storage =
 const eventService = organizationService
   ? createEventService({
       repository: createEventRepository(prisma),
+      developmentPromotions:
+        env.NODE_ENV === "development" && env.PROMOTIONS_DEV_MODE === "true",
       images: r2Storage
         ? createImageService(createImageRepository(prisma), r2Storage)
         : undefined,

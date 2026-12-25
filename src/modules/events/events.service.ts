@@ -202,18 +202,28 @@ type ManagementRow = Awaited<
 >["events"][number];
 type DetailRow = NonNullable<Awaited<ReturnType<EventRepository["find"]>>>;
 
-function publicView(event: PublicRow, now: Date) {
+function publicView(
+  event: PublicRow,
+  now: Date,
+  developmentPromotions: boolean,
+) {
   const { promotions, ...record } = event;
   return {
     ...record,
     status: displayStatus(event, now),
-    promotion: activePromotion(event, promotions[0], now),
+    promotion: activePromotion(
+      event,
+      promotions[0],
+      now,
+      developmentPromotions,
+    ),
   };
 }
 function managementView(
   event: ManagementRow,
   now: Date,
   metrics: EventMetricCounts | null,
+  developmentPromotions: boolean,
 ) {
   const { statusHistory, organization, promotions, ...record } = event;
   const eligible = isPromotionEligible(
@@ -226,7 +236,12 @@ function managementView(
     ...record,
     metrics,
     promotionEligible: eligible,
-    promotionGrant: managementPromotion(promotions[0], eligible, now),
+    promotionGrant: managementPromotion(
+      promotions[0],
+      eligible,
+      now,
+      developmentPromotions,
+    ),
     status: displayStatus(event, now),
     storedStatus: event.status,
     organizerApplicationId: organization?.applicationId ?? null,
@@ -238,9 +253,10 @@ function detailView(
   event: DetailRow,
   now: Date,
   metrics: EventMetricCounts | null,
+  developmentPromotions: boolean,
 ) {
   return {
-    ...managementView(event, now, metrics),
+    ...managementView(event, now, metrics, developmentPromotions),
     statusHistory: event.statusHistory,
   };
 }
@@ -257,8 +273,10 @@ export function createEventService(options: {
   clock?: () => Date;
   searchLocations?: LocationSearch;
   images?: ImageService;
+  developmentPromotions?: boolean;
 }) {
   const { repository, organizations, auth, adminSubjects } = options;
+  const developmentPromotions = options.developmentPromotions === true;
   const clock = options.clock ?? (() => new Date());
 
   const zeroMetrics = { views: 0, saves: 0, ticketClicks: 0 };
@@ -278,6 +296,7 @@ export function createEventService(options: {
         row,
         now,
         counts ? (counts.get(row.id) ?? zeroMetrics) : null,
+        developmentPromotions,
       ),
     );
   }
@@ -291,6 +310,7 @@ export function createEventService(options: {
       row,
       now,
       counts ? (counts.get(row.id) ?? zeroMetrics) : null,
+      developmentPromotions,
     );
   }
   function dayKey(now: Date) {
@@ -402,6 +422,50 @@ export function createEventService(options: {
       }
     );
   }
+  // Development requests activate only on first publication or a changed plan.
+  // Ordinary edits never renew a grant or undo an administrator revocation.
+  function developmentChange(
+    scope: EventScope,
+    content: EventContent,
+    publish: boolean,
+    now: Date,
+    current?: DetailRow,
+  ): PromotionChange | undefined {
+    if (
+      !developmentPromotions ||
+      scope.kind !== "OWNER" ||
+      !publish ||
+      !content.endsAt
+    )
+      return;
+    const grant = current?.promotions[0];
+    if (
+      current?.status === "PUBLISHED" &&
+      current.requestedPromotionPlan === content.requestedPromotionPlan &&
+      grant
+    )
+      return;
+    const open = isOpenPromotion(grant, now);
+    if (!isComplimentaryPlan(content.requestedPromotionPlan)) {
+      if (open && grant.developmentOnly)
+        return {
+          action: "REVOKE",
+          promotionId: grant.id,
+          revokedAt: now,
+          reason: "Development plan removed",
+        };
+      return;
+    }
+    return {
+      action: "GRANT",
+      plan: content.requestedPromotionPlan,
+      startsAt: now,
+      endsAt: promotionEnd(content.requestedPromotionPlan, now, content.endsAt),
+      reason: "Development-only placement",
+      developmentOnly: true,
+      replacePromotionId: open ? grant.id : undefined,
+    };
+  }
   async function create(
     scope: EventScope,
     input: EventInput,
@@ -416,6 +480,7 @@ export function createEventService(options: {
       { ...content, ...cover.fields },
       decide(scope, publish ? "PUBLISHED" : "DRAFT", publish ? now : null),
       hostName,
+      developmentChange(scope, content, publish, now),
     );
     if ("error" in result) {
       await cover.rollback();
@@ -452,6 +517,7 @@ export function createEventService(options: {
       content: { ...content, ...cover.fields },
       hostName,
       platformOnly: scope.kind === "ADMIN",
+      promotion: developmentChange(scope, content, publish, now, event),
       promotionAdjustment: promotionAdjustment(
         event,
         publish ? "PUBLISHED" : "DRAFT",
@@ -549,20 +615,26 @@ export function createEventService(options: {
       const result = await repository.publicList(input, now);
       return {
         ...result,
-        events: result.events.map((event) => publicView(event, now)),
+        events: result.events.map((event) =>
+          publicView(event, now, developmentPromotions),
+        ),
       };
     },
     async publicDetail(id: string) {
       const now = clock();
       const event = await repository.publicFind(id, now);
       if (!event) throw new EventError(404, "Event not found");
-      return { event: publicView(event, now) };
+      return { event: publicView(event, now, developmentPromotions) };
     },
     async savedList(subject: string) {
       const user = await auth.ensureIdentity(subject);
       const now = clock();
       const events = await repository.savedList(user.id, now);
-      return { events: events.map((event) => publicView(event, now)) };
+      return {
+        events: events.map((event) =>
+          publicView(event, now, developmentPromotions),
+        ),
+      };
     },
     async save(subject: string, id: string) {
       const user = await auth.ensureIdentity(subject);
@@ -570,7 +642,7 @@ export function createEventService(options: {
       const result = await repository.save(user.id, id, now);
       if ("error" in result) reject(result.error);
       if (!result.event) throw new EventError(404, "Event not found");
-      return { event: publicView(result.event, now) };
+      return { event: publicView(result.event, now, developmentPromotions) };
     },
     async unsave(subject: string, id: string) {
       const user = await auth.ensureIdentity(subject);
@@ -589,7 +661,9 @@ export function createEventService(options: {
         const result = await repository.staffList(scope, input, now);
         return {
           ...result,
-          events: result.events.map((event) => publicView(event, now)),
+          events: result.events.map((event) =>
+            publicView(event, now, developmentPromotions),
+          ),
         };
       }
       const result = await repository.list(scope, input, now);
@@ -608,7 +682,7 @@ export function createEventService(options: {
       if (scope.kind === "STAFF") {
         const event = await repository.staffFind(scope, id, now);
         if (!event) throw new EventError(404, "Event not found");
-        return { event: publicView(event, now) };
+        return { event: publicView(event, now, developmentPromotions) };
       }
       return { event: await managedDetail(scope, await find(scope, id), now) };
     },
@@ -692,7 +766,7 @@ export function createEventService(options: {
       checkVersion(event, input.version);
       const grant = event.promotions[0];
       let change: PromotionChange;
-      if (input.action === "GRANT") {
+      if (input.action === "GRANT" || input.action === "MODIFY") {
         if (
           !isPromotionEligible(
             event,
@@ -706,18 +780,26 @@ export function createEventService(options: {
             409,
             "Only an active published event can be promoted",
           );
-        if (!isComplimentaryPlan(event.requestedPromotionPlan))
+        const plan = input.plan ?? event.requestedPromotionPlan;
+        if (!isComplimentaryPlan(plan))
           throw new EventError(
             409,
             "Select a non-standard promotion plan first",
           );
-        if (isOpenPromotion(grant, now))
-          throw new EventError(409, "This event already has a promotion");
+        const open = isOpenPromotion(grant, now);
+        if (input.action === "GRANT" && open)
+          throw new EventError(
+            409,
+            "This event already has a promotion; use Modify",
+          );
+        if (input.action === "MODIFY" && !open)
+          throw new EventError(409, "No current promotion to modify");
         change = {
           action: "GRANT",
-          plan: event.requestedPromotionPlan,
+          plan,
           startsAt: now,
-          endsAt: promotionEnd(event.requestedPromotionPlan, now, event.endsAt),
+          endsAt: promotionEnd(plan, now, event.endsAt, input.durationHours),
+          replacePromotionId: open ? grant.id : undefined,
           reason: input.reason,
         };
       } else {

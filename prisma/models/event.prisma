@@ -143,6 +143,7 @@ model EventPromotion {
   grantedByUserId  String             @db.Uuid
   grantedBy        User               @relation("PromotionGrant", fields: [grantedByUserId], references: [id], onDelete: Restrict)
   grantReason      String
+  developmentOnly  Boolean            @default(false)
   revokedAt        DateTime?
   revokedByUserId  String?            @db.Uuid
   revokedBy        User?              @relation("PromotionRevocation", fields: [revokedByUserId], references: [id], onDelete: Restrict)

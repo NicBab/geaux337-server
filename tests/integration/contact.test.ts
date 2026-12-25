@@ -177,6 +177,7 @@ test("Resend request uses verified sender, reply_to and no simulated success", (
         DEV_TEST_SMS_PHONE: "",
         RESEND_API_KEY: "test-key",
         EMAIL_FROM_ADDRESS: "noreply@mail.geaux337.com",
+        PROMOTIONS_DEV_MODE: "false",
       },
     },
   );

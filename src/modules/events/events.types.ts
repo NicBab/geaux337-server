@@ -18,7 +18,8 @@ export type AdminEventInput = z.infer<typeof createAdminEventSchema>;
 export type ManagementEventList = z.infer<typeof managementEventListSchema>;
 export type PublicEventList = z.infer<typeof publicEventListSchema>;
 export type ModerationInput = z.infer<typeof moderateEventSchema>;
-export type EventContent = Omit<EventInput, "intent"> & {
+export type EventContent = Omit<EventInput, "intent" | "schedule"> & {
+  schedule: { startsAt: Date; endsAt: Date }[];
   archiveAt: Date | null;
   imageThumbnailUrl?: string | null;
   imageDetailUrl?: string | null;

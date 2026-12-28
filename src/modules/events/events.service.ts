@@ -1,4 +1,16 @@
 import {
+  importDraftContent,
+  importMetadata,
+  missingImportFacts,
+  isImportExpired,
+} from "./imports/imports.service.js";
+import type {
+  ImportCandidate,
+  DiscoverySearch,
+  ImportMetadata,
+  ImportSearch,
+} from "./imports/imports.types.js";
+import {
   emptyImage,
   ImageError,
   type ImageService,
@@ -118,7 +130,31 @@ function displayStatus(event: Schedule, now: Date): EventDisplayStatus {
 }
 
 function normalize(input: EventInput, now: Date): EventContent {
-  const { intent, ...content } = input;
+  const { intent, schedule = [], ...content } = input;
+  if (schedule.length) {
+    const civilDay = (date: Date) => {
+      const { year, month, day } = civilTime(date);
+      return Date.UTC(year, month - 1, day);
+    };
+    for (const [index, slot] of schedule.entries()) {
+      const previous = schedule[index - 1];
+      const startDay = civilDay(slot.startsAt);
+      const endDay = civilDay(slot.endsAt);
+      if (
+        slot.endsAt <= slot.startsAt ||
+        endDay - startDay > 86400000 ||
+        (previous &&
+          (slot.startsAt < previous.endsAt ||
+            startDay - civilDay(previous.startsAt) !== 86400000))
+      )
+        throw new EventError(
+          400,
+          "Schedule days must be consecutive, ordered and non-overlapping, with valid start and end times",
+        );
+    }
+    content.startsAt = schedule[0]!.startsAt;
+    content.endsAt = schedule[schedule.length - 1]!.endsAt;
+  }
   if (content.startsAt && content.endsAt && content.endsAt <= content.startsAt)
     throw new EventError(400, "Event end must be after its start");
   if ((content.latitude === null) !== (content.longitude === null))
@@ -152,6 +188,7 @@ function normalize(input: EventInput, now: Date): EventContent {
     );
   const normalized = {
     ...content,
+    schedule,
     archiveAt: content.endsAt ? eventArchiveAt(content.endsAt) : null,
   };
   if (intent === "PUBLISH") requirePublishable(normalized, now);
@@ -275,6 +312,7 @@ export function createEventService(options: {
   adminSubjects: readonly string[];
   clock?: () => Date;
   searchLocations?: LocationSearch;
+  discoverImports?: ImportSearch;
   images?: ImageService;
   developmentPromotions?: boolean;
 }) {
@@ -473,8 +511,14 @@ export function createEventService(options: {
     scope: EventScope,
     input: EventInput,
     hostName: string | null = null,
+    requestId?: string,
+    imported?: ImportMetadata,
   ) {
     const now = clock();
+    if (requestId) {
+      const previous = await repository.findCreated(scope, requestId);
+      if (previous) return { event: await managedDetail(scope, previous, now) };
+    }
     const content = normalize(input, now);
     if (!(await repository.categoryExists(content.category)))
       throw new EventError(400, "Select an existing event category");
@@ -483,16 +527,81 @@ export function createEventService(options: {
     const result = await repository.create(
       scope,
       { ...content, ...cover.fields },
-      decide(scope, publish ? "PUBLISHED" : "DRAFT", publish ? now : null),
+      decide(
+        scope,
+        publish ? "PUBLISHED" : "DRAFT",
+        publish ? now : null,
+        imported ? "Imported external listing; source review required" : null,
+      ),
       hostName,
       developmentChange(scope, content, publish, now),
+      requestId,
+      imported,
     );
     if ("error" in result) {
       await cover.rollback();
+      if (requestId && result.error === "conflict") {
+        const previous = await repository.findCreated(scope, requestId);
+        if (previous)
+          return { event: await managedDetail(scope, previous, now) };
+      }
       reject(result.error);
     }
     await cover.committed();
     return { event: await managedDetail(scope, result.event, now) };
+  }
+
+  async function duplicate(
+    scope: EventScope,
+    id: string,
+    version: number,
+    requestId: string,
+  ) {
+    if (id === requestId)
+      throw new EventError(400, "Use a new request ID for duplication");
+    const source = await find(scope, id);
+    if (scope.kind === "ADMIN" && source.organizationId !== null)
+      throw new EventError(
+        403,
+        "Organizer-owned events must be duplicated by their organizer",
+      );
+    if (source.importSource && !source.importReviewedAt)
+      throw new EventError(
+        409,
+        "Review and publish the imported listing before duplicating it",
+      );
+    const previous = await repository.findCreated(scope, requestId);
+    if (previous)
+      return { event: await managedDetail(scope, previous, clock()) };
+    checkVersion(source, version);
+    const imageId = source.imageId
+      ? await requireImages().clone(scope, source.imageId, source.id)
+      : null;
+    const input: EventInput = {
+      title: source.title,
+      description: source.description,
+      category: source.category,
+      startsAt: source.startsAt,
+      endsAt: source.endsAt,
+      schedule: source.schedule,
+      venueName: source.venueName,
+      address: source.address,
+      city: source.city,
+      ageInfo: source.ageInfo,
+      imageId,
+      imageUrl: imageId ? null : source.imageUrl,
+      websiteUrl: source.websiteUrl,
+      latitude: source.latitude,
+      longitude: source.longitude,
+      ticketMode: source.ticketMode,
+      ticketUrl: source.ticketUrl,
+      priceCents: source.priceCents,
+      capacity: source.capacity,
+      maxPerOrder: source.maxPerOrder,
+      requestedPromotionPlan: "STANDARD",
+      intent: "DRAFT",
+    };
+    return create(scope, input, source.hostName, requestId);
   }
 
   async function update(
@@ -501,6 +610,7 @@ export function createEventService(options: {
     input: EventInput,
     version: number,
     hostName?: string,
+    importReviewConfirmed?: boolean,
   ) {
     const now = clock();
     const event = await find(scope, id);
@@ -515,15 +625,39 @@ export function createEventService(options: {
         409,
         "A published event cannot be saved as a draft. Edit and publish or cancel it.",
       );
-    const content = normalize(input, now);
+    const content = normalize(
+      { ...input, schedule: input.schedule ?? event.schedule },
+      now,
+    );
     if (!(await repository.categoryExists(content.category)))
       throw new EventError(400, "Select an existing event category");
     const publish = input.intent === "PUBLISH";
+    const needsImportReview =
+      publish && !!event.importSource && !event.importReviewedAt;
+    if (
+      needsImportReview &&
+      (scope.kind !== "ADMIN" || importReviewConfirmed !== true)
+    )
+      throw new EventError(
+        409,
+        "Verify the imported listing against its source in Edit event before publishing",
+      );
+    if (
+      needsImportReview &&
+      (!hostName ||
+        hostName === "Organizer not confirmed" ||
+        input.ageInfo === "Not confirmed")
+    )
+      throw new EventError(
+        400,
+        "Confirm organizer and age guidance before publishing an imported event",
+      );
     const cover = await prepareCover(scope, input, publish, event);
     const result = await repository.update(scope, event, {
       content: { ...content, ...cover.fields },
       hostName,
       platformOnly: scope.kind === "ADMIN",
+      importReviewedAt: needsImportReview ? now : undefined,
       promotion: developmentChange(scope, content, publish, now, event),
       promotionAdjustment: promotionAdjustment(
         event,
@@ -535,6 +669,9 @@ export function createEventService(options: {
         scope,
         publish ? "PUBLISHED" : "DRAFT",
         event.publishedAt ?? (publish ? now : null),
+        needsImportReview
+          ? "External listing reviewed and published by platform administrator"
+          : null,
       ),
     });
     if ("error" in result) {
@@ -558,7 +695,105 @@ export function createEventService(options: {
     }
   }
 
+  async function importMatch(row: ImportCandidate, now: Date) {
+    return repository.findImportMatch(
+      importMetadata(row, now).importKey,
+      row.title,
+      row.city,
+      new Date(row.startsAt),
+    );
+  }
+  async function previewImports(rows: ImportCandidate[], now: Date) {
+    return Promise.all(
+      rows.map(async (candidate) => ({
+        candidate,
+        missing: missingImportFacts(candidate),
+        expired: isImportExpired(candidate, now),
+        match: await importMatch(candidate, now),
+      })),
+    );
+  }
+
   return {
+    async discoverAdminImports(subject: string, input: DiscoverySearch) {
+      await adminScope(subject);
+      if (!options.discoverImports)
+        throw new EventError(
+          503,
+          "Ticketmaster discovery is not configured. Add TICKETMASTER_API_KEY to the server.",
+        );
+      const now = clock();
+      let result: Awaited<ReturnType<ImportSearch>>;
+      try {
+        result = await options.discoverImports(input, now);
+      } catch {
+        throw new EventError(
+          503,
+          "Ticketmaster discovery is temporarily unavailable. Check the server key or try again.",
+        );
+      }
+      return {
+        rows: await previewImports(result.candidates, now),
+        skipped: result.skipped,
+        nextPage: result.nextPage,
+      };
+    },
+    async previewAdminImports(subject: string, rows: ImportCandidate[]) {
+      await adminScope(subject);
+      return {
+        rows: await previewImports(rows, clock()),
+        skipped: 0,
+        nextPage: null,
+      };
+    },
+    async createAdminImportDrafts(subject: string, rows: ImportCandidate[]) {
+      const scope = await adminScope(subject);
+      const results = [];
+      for (const [index, row] of rows.entries()) {
+        const now = clock();
+        const previous = await importMatch(row, now);
+        if (previous) {
+          results.push({ index, eventId: previous.id, status: previous.kind });
+          continue;
+        }
+        if (isImportExpired(row, now)) {
+          results.push({
+            index,
+            status: "FAILED" as const,
+            error:
+              "Past events or started events with unknown end times cannot be imported.",
+          });
+          continue;
+        }
+        try {
+          const result = await create(
+            scope,
+            importDraftContent(row),
+            row.hostName ?? "Organizer not confirmed",
+            undefined,
+            importMetadata(row, now),
+          );
+          results.push({
+            index,
+            eventId: result.event.id,
+            status: "CREATED" as const,
+          });
+        } catch (error) {
+          if (!(error instanceof EventError)) throw error;
+          // A unique-key/serializable conflict may be a concurrent retry.
+          const match = await importMatch(row, now);
+          if (match)
+            results.push({ index, eventId: match.id, status: match.kind });
+          else
+            results.push({
+              index,
+              status: "FAILED" as const,
+              error: error.message,
+            });
+        }
+      }
+      return { results };
+    },
     async listCategories() {
       return { categories: await repository.listCategories() };
     },
@@ -717,9 +952,28 @@ export function createEventService(options: {
     async createOrganizationEvent(
       subject: string,
       organizationId: string,
-      input: EventInput,
+      { requestId, ...input }: EventInput & { requestId?: string },
     ) {
-      return create(await scopeFor(subject, organizationId, true), input);
+      return create(
+        await scopeFor(subject, organizationId, true),
+        input,
+        null,
+        requestId,
+      );
+    },
+    async duplicateOrganizationEvent(
+      subject: string,
+      organizationId: string,
+      id: string,
+      version: number,
+      requestId: string,
+    ) {
+      return duplicate(
+        await scopeFor(subject, organizationId, true),
+        id,
+        version,
+        requestId,
+      );
     },
     async updateOrganizationEvent(
       subject: string,
@@ -776,16 +1030,40 @@ export function createEventService(options: {
     },
     async createAdminEvent(
       subject: string,
-      { hostName, ...input }: AdminEventInput,
+      {
+        hostName,
+        requestId,
+        ...input
+      }: AdminEventInput & { requestId?: string },
     ) {
-      return create(await adminScope(subject), input, hostName);
+      return create(await adminScope(subject), input, hostName, requestId);
+    },
+    async duplicateAdminEvent(
+      subject: string,
+      id: string,
+      version: number,
+      requestId: string,
+    ) {
+      return duplicate(await adminScope(subject), id, version, requestId);
     },
     async updateAdminEvent(
       subject: string,
       id: string,
-      { hostName, version, ...input }: AdminEventInput & { version: number },
+      {
+        hostName,
+        version,
+        importReviewConfirmed,
+        ...input
+      }: AdminEventInput & { version: number; importReviewConfirmed?: boolean },
     ) {
-      return update(await adminScope(subject), id, input, version, hostName);
+      return update(
+        await adminScope(subject),
+        id,
+        input,
+        version,
+        hostName,
+        importReviewConfirmed,
+      );
     },
     async changePromotion(subject: string, id: string, input: PromotionInput) {
       const scope = await adminScope(subject);
@@ -858,6 +1136,11 @@ export function createEventService(options: {
       let next: EventStatus;
       switch (input.action) {
         case "PUBLISH":
+          if (event.importSource && !event.importReviewedAt)
+            throw new EventError(
+              409,
+              "Review the imported listing in Edit event before publishing",
+            );
           if (
             !["DRAFT", "PENDING_REVIEW", "REJECTED", "UNPUBLISHED"].includes(
               phase,

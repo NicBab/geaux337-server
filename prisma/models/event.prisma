@@ -69,6 +69,11 @@ model Event {
   capacity               Int?
   maxPerOrder            Int?
   requestedPromotionPlan EventPromotionPlan   @default(STANDARD)
+  importKey              String?              @unique
+  importSource           String?
+  importSourceUrl        String?
+  importedAt             DateTime?
+  importReviewedAt       DateTime?
   publishedAt            DateTime?
   version                Int                  @default(0)
   createdAt              DateTime             @default(now())
@@ -77,6 +82,7 @@ model Event {
   savedBy                SavedEvent[]
   engagements            EventEngagement[]
   promotions             EventPromotion[]
+  schedule               EventSchedule[]
 
   @@index([organizationId, status, startsAt])
   @@index([status, archiveAt, startsAt])
@@ -167,4 +173,15 @@ model EventImage {
 
   @@index([uploadedByUserId, createdAt])
   @@index([organizationId, createdAt])
+}
+
+model EventSchedule {
+  id       String   @id @default(uuid()) @db.Uuid
+  eventId  String   @db.Uuid
+  event    Event    @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  startsAt DateTime
+  endsAt   DateTime
+
+  @@unique([eventId, startsAt])
+  @@index([startsAt, endsAt])
 }

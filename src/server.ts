@@ -1,3 +1,4 @@
+import { createTicketmasterDiscovery } from "./modules/events/imports/ticketmaster.service.js";
 import { createContactService } from "./modules/contact/contact.service.js";
 import { createR2Storage } from "./platform/r2-storage.js";
 import { createImageRepository } from "./modules/events/images/images.repository.js";
@@ -79,6 +80,9 @@ const eventService = organizationService
         env.NODE_ENV === "development" && env.PROMOTIONS_DEV_MODE === "true",
       images: r2Storage
         ? createImageService(createImageRepository(prisma), r2Storage)
+        : undefined,
+      discoverImports: env.TICKETMASTER_API_KEY
+        ? createTicketmasterDiscovery(env.TICKETMASTER_API_KEY)
         : undefined,
       searchLocations: env.GEOAPIFY_API_KEY
         ? createGeoapifyLocationSearch(env.GEOAPIFY_API_KEY)

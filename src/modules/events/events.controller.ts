@@ -1,3 +1,8 @@
+import {
+  discoverySearchSchema,
+  localImportPreviewSchema,
+  importDraftsSchema,
+} from "./imports/imports.schemas.js";
 import type { Request, RequestHandler } from "express";
 import type { z } from "zod";
 import { OrganizationError } from "../organizations/organizations.service.js";
@@ -8,9 +13,10 @@ import {
   locationSearchSchema,
   engagementSchema,
   cancelEventSchema,
-  createAdminEventSchema,
+  createAdminEventRequestSchema,
+  duplicateEventSchema,
   createCategorySchema,
-  createEventSchema,
+  createEventRequestSchema,
   eventIdSchema,
   managementEventListSchema,
   moderateEventSchema,
@@ -81,6 +87,24 @@ export function eventControllers(service: EventService) {
     return req.body;
   };
   return {
+    discoverAdminImports: protectedResponse((subject, req) =>
+      service.discoverAdminImports(
+        subject,
+        parse(discoverySearchSchema, req.body),
+      ),
+    ),
+    previewAdminImports: protectedResponse((subject, req) =>
+      service.previewAdminImports(
+        subject,
+        parse(localImportPreviewSchema, req.body).candidates,
+      ),
+    ),
+    createAdminImportDrafts: protectedResponse((subject, req) =>
+      service.createAdminImportDrafts(
+        subject,
+        parse(importDraftsSchema, req.body).candidates,
+      ),
+    ),
     adminUploadImage: protectedResponse(
       (subject, req) => service.adminUploadImage(subject, imageBody(req)),
       201,
@@ -168,10 +192,29 @@ export function eventControllers(service: EventService) {
         service.createOrganizationEvent(
           subject,
           id(req, "organizationId"),
-          parse(createEventSchema, req.body),
+          parse(createEventRequestSchema, req.body),
         ),
       201,
     ),
+    organizationDuplicate: protectedResponse((subject, req) => {
+      const input = parse(duplicateEventSchema, req.body);
+      return service.duplicateOrganizationEvent(
+        subject,
+        id(req, "organizationId"),
+        id(req, "id"),
+        input.version,
+        input.requestId,
+      );
+    }, 201),
+    adminDuplicate: protectedResponse((subject, req) => {
+      const input = parse(duplicateEventSchema, req.body);
+      return service.duplicateAdminEvent(
+        subject,
+        id(req, "id"),
+        input.version,
+        input.requestId,
+      );
+    }, 201),
     organizationUpdate: protectedResponse((subject, req) =>
       service.updateOrganizationEvent(
         subject,
@@ -198,7 +241,7 @@ export function eventControllers(service: EventService) {
       (subject, req) =>
         service.createAdminEvent(
           subject,
-          parse(createAdminEventSchema, req.body),
+          parse(createAdminEventRequestSchema, req.body),
         ),
       201,
     ),

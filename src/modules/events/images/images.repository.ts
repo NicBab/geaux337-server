@@ -87,6 +87,21 @@ export function createImageRepository(prisma: PrismaClient) {
         { isolationLevel: "Serializable" },
       );
     },
+    cloneSource(scope: EventScope, id: string, eventId: string) {
+      return prisma.eventImage.findFirst({
+        where: {
+          id,
+          event: {
+            is: {
+              id: eventId,
+              organizationId:
+                scope.kind === "ADMIN" ? null : scope.organizationId,
+            },
+          },
+        },
+        select: { width: true, height: true, bytes: true },
+      });
+    },
     countToday(scope: EventScope) {
       return prisma.eventImage.count({
         where: {

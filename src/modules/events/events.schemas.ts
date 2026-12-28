@@ -56,6 +56,10 @@ const content = z
     category: category,
     startsAt: optionalInstant,
     endsAt: optionalInstant,
+    schedule: z
+      .array(z.object({ startsAt: instant, endsAt: instant }).strict())
+      .max(31)
+      .optional(),
     venueName: z.string().trim().max(200).default(""),
     address: z.string().trim().max(300).default(""),
     city: z.string().trim().min(1).max(100),
@@ -85,12 +89,22 @@ const content = z
 
 const version = z.number().int().min(0).max(2147483646);
 export const createEventSchema = content;
+export const createEventRequestSchema = content.extend({
+  requestId: z.uuidv4().optional(),
+});
+export const duplicateEventSchema = z
+  .object({ version, requestId: z.uuidv4() })
+  .strict();
 export const updateEventSchema = content.extend({ version });
 export const createAdminEventSchema = content.extend({
   hostName: z.string().trim().min(1).max(160),
 });
+export const createAdminEventRequestSchema = createAdminEventSchema.extend({
+  requestId: z.uuidv4().optional(),
+});
 export const updateAdminEventSchema = createAdminEventSchema.extend({
   version,
+  importReviewConfirmed: z.boolean().optional(),
 });
 export const cancelEventSchema = z.object({ version }).strict();
 export const moderateEventSchema = z

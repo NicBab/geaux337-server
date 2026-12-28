@@ -236,6 +236,43 @@ export function createImageService(
         activeUploads--;
       }
     },
+    async clone(scope: EventScope, sourceId: string, eventId: string) {
+      if (scope.kind === "STAFF")
+        throw new ImageError(403, "Event management access required.");
+      if (activeUploads >= 3)
+        throw new ImageError(429, "Image processing busy. Try again.");
+      activeUploads++;
+      try {
+        if ((await repository.countToday(scope)) >= 30)
+          throw new ImageError(429, "Daily event image limit reached.");
+        const source = await repository.cloneSource(scope, sourceId, eventId);
+        if (!source) throw new ImageError(404, "Source image not found.");
+        const id = randomUUID();
+        const results = await Promise.allSettled(
+          imageWidths.map(async (width) =>
+            storage.putPrivate(
+              privateKey(id, width),
+              await storage.getPrivate(privateKey(sourceId, width)),
+            ),
+          ),
+        );
+        if (results.some((result) => result.status === "rejected")) {
+          await deletePrivate(id);
+          throw new ImageError(
+            503,
+            "Unable to copy the cover image. Try again.",
+          );
+        }
+        const created = await repository.create(scope, { ...source, id });
+        if (!created) {
+          await deletePrivate(id);
+          throw new ImageError(403, "Event management access changed.");
+        }
+        return id;
+      } finally {
+        activeUploads--;
+      }
+    },
     readPreview,
     prepare,
     hide,

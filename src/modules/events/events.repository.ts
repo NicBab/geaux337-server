@@ -1,3 +1,4 @@
+import type { ImportMetadata } from "./imports/imports.types.js";
 import { Prisma, type PrismaClient } from "../../generated/prisma/client.js";
 import type {
   EngagementInput,
@@ -30,6 +31,10 @@ const publicFields = {
   status: true,
   startsAt: true,
   endsAt: true,
+  schedule: {
+    select: { startsAt: true, endsAt: true },
+    orderBy: { startsAt: "asc" },
+  },
   archiveAt: true,
   venueName: true,
   address: true,
@@ -50,6 +55,10 @@ const publicFields = {
 const managementFields = {
   ...publicFields,
   imageId: true,
+  importSource: true,
+  importSourceUrl: true,
+  importedAt: true,
+  importReviewedAt: true,
   organizationId: true,
   organization: {
     select: { applicationId: true, application: { select: { status: true } } },
@@ -249,8 +258,27 @@ export function createEventRepository(prisma: PrismaClient) {
         AND: [
           filters(input),
           visible(now),
-          ...(input.from ? [{ endsAt: { gt: input.from } }] : []),
-          ...(input.to ? [{ startsAt: { lt: input.to } }] : []),
+          ...(input.from || input.to
+            ? [
+                {
+                  OR: [
+                    {
+                      schedule: {
+                        some: {
+                          ...(input.from ? { endsAt: { gt: input.from } } : {}),
+                          ...(input.to ? { startsAt: { lt: input.to } } : {}),
+                        },
+                      },
+                    },
+                    {
+                      schedule: { none: {} },
+                      ...(input.from ? { endsAt: { gt: input.from } } : {}),
+                      ...(input.to ? { startsAt: { lt: input.to } } : {}),
+                    },
+                  ],
+                },
+              ]
+            : []),
         ],
       };
       const [events, total] = await prisma.$transaction([
@@ -356,15 +384,74 @@ export function createEventRepository(prisma: PrismaClient) {
         select: decisionFields,
       }),
 
+    findImportMatch: async (
+      key: string,
+      title: string,
+      city: string,
+      startsAt: Date,
+    ) => {
+      const imported = await prisma.event.findUnique({
+        where: { importKey: key },
+        select: { id: true },
+      });
+      if (imported) return { id: imported.id, kind: "IMPORTED" as const };
+      const duplicate = await prisma.event.findFirst({
+        where: {
+          title: { equals: title, mode: "insensitive" },
+          city: { equals: city, mode: "insensitive" },
+          startsAt,
+        },
+        select: { id: true },
+      });
+      return duplicate
+        ? { id: duplicate.id, kind: "DUPLICATE" as const }
+        : null;
+    },
+
+    findCreated: (scope: EventScope, id: string) =>
+      prisma.event.findFirst({
+        where: {
+          AND: [
+            {
+              id,
+              createdByUserId: scope.userId,
+              ...(scope.kind === "ADMIN" ? { organizationId: null } : {}),
+            },
+            eventScope(scope),
+          ],
+        },
+        select: decisionFields,
+      }),
+
     create: (
       scope: EventScope,
       content: EventContent,
       decision: EventDecision,
       hostName: string | null,
       promotion?: PromotionChange,
+      requestId?: string,
+      imported?: ImportMetadata,
     ) =>
       atomic(async (tx) => {
         if (scope.kind === "STAFF") return failure("scope");
+        if (imported) {
+          if (scope.kind !== "ADMIN" || decision.status !== "DRAFT")
+            return failure("scope");
+          const duplicate = await tx.event.findFirst({
+            where: {
+              OR: [
+                { importKey: imported.importKey },
+                {
+                  title: { equals: content.title, mode: "insensitive" },
+                  city: { equals: content.city, mode: "insensitive" },
+                  startsAt: content.startsAt,
+                },
+              ],
+            },
+            select: { id: true },
+          });
+          if (duplicate) return failure("conflict");
+        }
         const organization =
           scope.kind === "OWNER"
             ? await tx.organization.findFirst({
@@ -381,9 +468,13 @@ export function createEventRepository(prisma: PrismaClient) {
           !(await canAttachImage(tx, scope, content.imageId))
         )
           return failure("conflict");
+        const { schedule, ...fields } = content;
         const event = await tx.event.create({
           data: {
-            ...content,
+            ...fields,
+            ...(requestId ? { id: requestId } : {}),
+            ...imported,
+            schedule: { create: schedule },
             organizationId: organization?.id ?? null,
             createdByUserId: scope.userId,
             hostName: organization?.name ?? hostName ?? "Geaux337",
@@ -452,6 +543,7 @@ export function createEventRepository(prisma: PrismaClient) {
         image?: ImageFields;
         hostName?: string;
         platformOnly?: boolean;
+        importReviewedAt?: Date;
         decision: EventDecision;
         promotionAdjustment?: { adjustment: PromotionAdjustment; now: Date };
         promotion?: PromotionChange;
@@ -464,6 +556,7 @@ export function createEventRepository(prisma: PrismaClient) {
           return failure("conflict");
         // The membership scope, original version and status must still match at
         // mutation time; a stale form cannot override moderation or revocation.
+        const { schedule, ...fields } = changes.content ?? {};
         const result = await tx.event.updateMany({
           where: {
             AND: [
@@ -480,10 +573,13 @@ export function createEventRepository(prisma: PrismaClient) {
             ],
           },
           data: {
-            ...changes.content,
+            ...fields,
             ...changes.image,
             ...(changes.hostName !== undefined
               ? { hostName: changes.hostName }
+              : {}),
+            ...(changes.importReviewedAt
+              ? { importReviewedAt: changes.importReviewedAt }
               : {}),
             status: changes.decision.status,
             publishedAt: changes.decision.publishedAt,
@@ -491,6 +587,13 @@ export function createEventRepository(prisma: PrismaClient) {
           },
         });
         if (!result.count) return failure("conflict");
+        if (schedule) {
+          await tx.eventSchedule.deleteMany({ where: { eventId: current.id } });
+          if (schedule.length)
+            await tx.eventSchedule.createMany({
+              data: schedule.map((slot) => ({ ...slot, eventId: current.id })),
+            });
+        }
         if (changes.promotion) {
           await writePromotion(
             tx,

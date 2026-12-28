@@ -1,3 +1,4 @@
+import { createEventImportLimiter } from "../../middleware/rate-limit-event-imports.js";
 import { Router, json, raw, type ErrorRequestHandler } from "express";
 import { createImageUploadLimiter } from "../../middleware/rate-limit-image-upload.js";
 import { maxImageBytes } from "../../platform/image-processing.js";
@@ -68,6 +69,29 @@ export function createEventRoutes(
     session,
     controllers.organizationImagePreview,
   );
+  const importLimit = createEventImportLimiter();
+  const importBody = json({ limit: "512kb", inflate: false });
+  router.post(
+    "/admin/imports/discover",
+    session,
+    importLimit,
+    body,
+    controllers.discoverAdminImports,
+  );
+  router.post(
+    "/admin/imports/preview",
+    session,
+    importLimit,
+    importBody,
+    controllers.previewAdminImports,
+  );
+  router.post(
+    "/admin/imports/drafts",
+    session,
+    importLimit,
+    importBody,
+    controllers.createAdminImportDrafts,
+  );
   router.get("/admin/analytics", session, controllers.adminAnalytics);
   router.get("/saved", session, controllers.savedList);
   router.post("/:id/save", session, controllers.save);
@@ -75,6 +99,12 @@ export function createEventRoutes(
   router.get("/admin", session, controllers.adminList);
   router.post("/admin", session, body, controllers.adminCreate);
   router.get("/admin/:id", session, controllers.adminDetail);
+  router.post(
+    "/admin/:id/duplicate",
+    session,
+    body,
+    controllers.adminDuplicate,
+  );
   router.patch("/admin/:id", session, body, controllers.adminUpdate);
   router.post("/admin/:id/moderate", session, body, controllers.moderate);
   router.post(
@@ -98,6 +128,12 @@ export function createEventRoutes(
     "/organizations/:organizationId/:id",
     session,
     controllers.organizationDetail,
+  );
+  router.post(
+    "/organizations/:organizationId/:id/duplicate",
+    session,
+    body,
+    controllers.organizationDuplicate,
   );
   router.patch(
     "/organizations/:organizationId/:id",

@@ -80,6 +80,7 @@ const schema = z
       .transform((value) => value.replace(/\/$/, ""))
       .pipe(origin.refine((value) => value.startsWith("https://")))
       .optional(),
+    TICKETMASTER_API_KEY: z.string().trim().min(1).max(256).optional(),
     GEOAPIFY_API_KEY: z.string().trim().min(1).max(256).optional(),
     RESEND_API_KEY: z.string().min(1).optional(),
     EMAIL_FROM_ADDRESS: z.string().email().default("noreply@mail.geaux337.com"),

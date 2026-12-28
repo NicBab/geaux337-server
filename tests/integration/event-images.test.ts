@@ -420,6 +420,72 @@ test(
           );
         },
       );
+      await t.test(
+        "duplicate creates independent private cover variants and retry does not copy again",
+        async () => {
+          const upload = await http("owner", path + "/images", "POST", png);
+          assert.equal(upload.status, 201);
+          const source = await http("owner", path, "POST", {
+            ...draft,
+            imageId: upload.body.imageId,
+            intent: "PUBLISH",
+          });
+          assert.equal(source.status, 201);
+          const priorPrivate = privateObjects.size;
+          const priorPublic = publicObjects.size;
+          const requestId = randomUUID();
+          const body = { version: 0, requestId };
+          const duplicatePath =
+            path + "/" + source.body.event.id + "/duplicate";
+          assert.equal(
+            (
+              await http(
+                "second",
+                other + "/" + source.body.event.id + "/duplicate",
+                "POST",
+                body,
+              )
+            ).status,
+            404,
+          );
+          const copied = await http("owner", duplicatePath, "POST", body);
+          assert.equal(copied.status, 201, JSON.stringify(copied.body));
+          assert.notEqual(copied.body.event.imageId, upload.body.imageId);
+          assert.equal(copied.body.event.imageUrl, null);
+          assert.equal(privateObjects.size, priorPrivate + 3);
+          assert.equal(publicObjects.size, priorPublic);
+          for (const width of [320, 800, 1600])
+            assert.deepEqual(
+              privateObjects.get(
+                "event-images/" +
+                  copied.body.event.imageId +
+                  "/" +
+                  width +
+                  ".webp",
+              ),
+              privateObjects.get(
+                "event-images/" + upload.body.imageId + "/" + width + ".webp",
+              ),
+            );
+          assert.equal(
+            (await http("owner", duplicatePath, "POST", body)).body.event.id,
+            requestId,
+          );
+          assert.equal(privateObjects.size, priorPrivate + 3);
+          const publish = await http("owner", path + "/" + requestId, "PATCH", {
+            ...draft,
+            imageId: copied.body.event.imageId,
+            version: 0,
+            intent: "PUBLISH",
+          });
+          assert.equal(publish.status, 200, JSON.stringify(publish.body));
+          assert.notEqual(
+            publish.body.event.imageUrl,
+            source.body.event.imageUrl,
+          );
+          assert.equal(publicObjects.size, priorPublic + 3);
+        },
+      );
     } finally {
       await new Promise<void>((resolve, reject) =>
         server.close((error) => (error ? reject(error) : resolve())),

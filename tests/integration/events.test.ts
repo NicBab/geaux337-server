@@ -1762,6 +1762,91 @@ test(
         },
       );
       await t.test(
+        "multi-day event slots, exact interval filtering, lifecycle and protected updates",
+        async () => {
+          now = new Date("2026-12-22T16:00:00Z");
+          const title = "Festival schedule " + suffix;
+          const schedule = [
+            {
+              startsAt: "2026-12-22T18:00:00Z",
+              endsAt: "2026-12-22T21:00:00Z",
+            },
+            {
+              startsAt: "2026-12-23T18:00:00Z",
+              endsAt: "2026-12-23T23:00:00Z",
+            },
+          ];
+          const input = { ...published, title, schedule };
+          const created = await http("owner", firstPath, "POST", input);
+          assert.equal(created.status, 201, JSON.stringify(created.body));
+          const id = created.body.event.id;
+          assert.equal(created.body.event.startsAt, "2026-12-22T18:00:00.000Z");
+          assert.equal(created.body.event.endsAt, "2026-12-23T23:00:00.000Z");
+          assert.equal(
+            created.body.event.archiveAt,
+            "2026-12-24T09:00:00.000Z",
+          );
+          assert.equal(created.body.event.schedule.length, 2);
+          const query = "?search=" + encodeURIComponent(title);
+          const secondDay = await http(
+            null,
+            query +
+              "&from=2026-12-23T17%3A00%3A00Z&to=2026-12-23T20%3A00%3A00Z",
+          );
+          assert.equal(secondDay.body.total, 1);
+          assert.equal(secondDay.body.events[0].id, id);
+          assert.equal(secondDay.body.events[0].schedule.length, 2);
+          const overnight = await http(
+            null,
+            query +
+              "&from=2026-12-23T06%3A00%3A00Z&to=2026-12-23T12%3A00%3A00Z",
+          );
+          assert.equal(overnight.body.total, 0);
+          assert.equal(
+            (
+              await http("owner", firstPath, "POST", {
+                ...input,
+                schedule: [schedule[1], schedule[0]],
+              })
+            ).status,
+            400,
+          );
+          assert.equal(
+            (await http("staff", firstPath, "POST", input)).status,
+            403,
+          );
+          assert.equal(
+            (
+              await http("second", secondPath + "/" + id, "PATCH", {
+                ...input,
+                version: 0,
+              })
+            ).status,
+            404,
+          );
+          const updated = await http("owner", firstPath + "/" + id, "PATCH", {
+            ...published,
+            title,
+            version: 0,
+          });
+          assert.equal(updated.status, 200, JSON.stringify(updated.body));
+          assert.equal(updated.body.event.schedule.length, 2);
+          now = new Date("2026-12-23T06:00:00Z");
+          assert.equal(
+            (await http(null, "/" + id)).body.event.status,
+            "PUBLISHED",
+          );
+          now = new Date("2026-12-24T00:00:00Z");
+          assert.equal(
+            (await http(null, "/" + id)).body.event.status,
+            "PASSED",
+          );
+          now = new Date("2026-12-24T09:00:00Z");
+          assert.equal((await http(null, "/" + id)).status, 404);
+          now = new Date("2026-12-22T16:00:00Z");
+        },
+      );
+      await t.test(
         "admin-managed categories are persisted, public, usable by both publishers and protected",
         async () => {
           now = new Date("2026-12-22T16:00:00Z");
@@ -1845,6 +1930,114 @@ test(
           );
         },
       );
+      await t.test(
+        "batch request IDs are scoped and retry-safe; duplication creates an independent draft",
+        async () => {
+          now = new Date("2026-12-22T16:00:00Z");
+          const requestId = randomUUID();
+          const input = {
+            ...published,
+            title: "Batch retry " + suffix,
+            requestId,
+            schedule: [
+              {
+                startsAt: "2026-12-22T18:00:00Z",
+                endsAt: "2026-12-22T21:00:00Z",
+              },
+              {
+                startsAt: "2026-12-23T18:00:00Z",
+                endsAt: "2026-12-23T23:00:00Z",
+              },
+            ],
+          };
+          const created = await http("owner", firstPath, "POST", input);
+          assert.equal(created.status, 201, JSON.stringify(created.body));
+          assert.equal(created.body.event.id, requestId);
+          const replay = await http("owner", firstPath, "POST", input);
+          assert.equal(replay.status, 201);
+          assert.equal(replay.body.event.id, requestId);
+          assert.equal(
+            (await http("second", secondPath, "POST", input)).status,
+            409,
+          );
+          assert.equal(
+            (await http("staff", firstPath, "POST", input)).status,
+            403,
+          );
+          const other = await http("owner", firstPath, "POST", {
+            ...input,
+            requestId: randomUUID(),
+            title: "Another " + suffix,
+          });
+          assert.equal(other.status, 201);
+          assert.notEqual(other.body.event.id, requestId);
+          const duplicateId = randomUUID();
+          const path = firstPath + "/" + requestId + "/duplicate";
+          const body = {
+            version: created.body.event.version,
+            requestId: duplicateId,
+          };
+          assert.equal((await http(null, path, "POST", body)).status, 401);
+          assert.equal((await http("staff", path, "POST", body)).status, 403);
+          assert.equal(
+            (
+              await http(
+                "second",
+                secondPath + "/" + requestId + "/duplicate",
+                "POST",
+                body,
+              )
+            ).status,
+            404,
+          );
+          assert.equal(
+            (
+              await http(
+                "admin",
+                "/admin/" + requestId + "/duplicate",
+                "POST",
+                body,
+              )
+            ).status,
+            403,
+          );
+          assert.equal(
+            (await http("owner", path, "POST", { ...body, version: 99 }))
+              .status,
+            409,
+          );
+          const copied = await http("owner", path, "POST", body);
+          assert.equal(copied.status, 201, JSON.stringify(copied.body));
+          assert.equal(copied.body.event.id, duplicateId);
+          assert.equal(copied.body.event.status, "DRAFT");
+          assert.equal(copied.body.event.requestedPromotionPlan, "STANDARD");
+          assert.equal(copied.body.event.promotionGrant, null);
+          assert.deepEqual(
+            copied.body.event.schedule,
+            created.body.event.schedule,
+          );
+          assert.equal(copied.body.event.metrics.views, 0);
+          assert.equal((await http(null, "/" + duplicateId)).status, 404);
+          const repeated = await http("owner", path, "POST", body);
+          assert.equal(repeated.status, 201);
+          assert.equal(repeated.body.event.id, duplicateId);
+          const admin = await http("admin", "/admin", "POST", {
+            ...input,
+            requestId: randomUUID(),
+            hostName: "Geaux337",
+          });
+          assert.equal(admin.status, 201);
+          const adminCopy = await http(
+            "admin",
+            "/admin/" + admin.body.event.id + "/duplicate",
+            "POST",
+            { version: 0, requestId: randomUUID() },
+          );
+          assert.equal(adminCopy.status, 201);
+          assert.equal(adminCopy.body.event.status, "DRAFT");
+          assert.equal(adminCopy.body.event.organizationId, null);
+        },
+      );
     } finally {
       await new Promise<void>((resolve, reject) =>
         server.close((error) => (error ? reject(error) : resolve())),
@@ -1862,6 +2055,9 @@ test(
         where: { event: { createdBy: users } },
       });
       await prisma.eventPromotion.deleteMany({
+        where: { event: { createdBy: users } },
+      });
+      await prisma.eventSchedule.deleteMany({
         where: { event: { createdBy: users } },
       });
       await prisma.event.deleteMany({ where: { createdBy: users } });

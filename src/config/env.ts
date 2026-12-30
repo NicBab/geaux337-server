@@ -24,6 +24,19 @@ const origin = z
     );
   });
 
+const sourceIds = z
+  .string()
+  .default("")
+  .transform((value) => [
+    ...new Set(
+      value
+        .split(",")
+        .map((id) => id.trim())
+        .filter(Boolean),
+    ),
+  ])
+  .pipe(z.array(z.string().regex(/^[a-z0-9-]{1,64}$/)).max(13));
+
 const schema = z
   .object({
     NODE_ENV: z
@@ -80,6 +93,45 @@ const schema = z
       .transform((value) => value.replace(/\/$/, ""))
       .pipe(origin.refine((value) => value.startsWith("https://")))
       .optional(),
+    EVENT_INGESTION_URL: origin
+      .refine((value) => {
+        const url = new URL(value);
+        return (
+          url.protocol === "https:" ||
+          ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname)
+        );
+      })
+      .optional(),
+    EVENT_INGESTION_TOKEN: z.string().min(32).optional(),
+    EVENT_AUTOMATION_ENABLED: z.enum(["true", "false"]).default("false"),
+    EVENT_AUTOMATION_SOURCES: sourceIds,
+    EVENT_AUTOMATION_AUTO_PUBLISH_SOURCES: sourceIds,
+    EVENT_AUTOMATION_INTERVAL_HOURS: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(24)
+      .default(6),
+    EVENT_AUTOMATION_DAYS: z.coerce.number().int().min(7).max(90).default(30),
+    EVENT_AUTOMATION_ADMIN_SUBJECT: z.string().min(1).optional(),
+    EVENT_IMPORT_LOCAL_HOSTS: z
+      .string()
+      .default("")
+      .transform((value) =>
+        value
+          .split(",")
+          .map((host) => host.trim().toLowerCase())
+          .filter(Boolean),
+      )
+      .pipe(
+        z
+          .array(
+            z
+              .string()
+              .regex(/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/),
+          )
+          .max(50),
+      ),
     TICKETMASTER_API_KEY: z.string().trim().min(1).max(256).optional(),
     GEOAPIFY_API_KEY: z.string().trim().min(1).max(256).optional(),
     RESEND_API_KEY: z.string().min(1).optional(),
@@ -108,6 +160,36 @@ const schema = z
       .pipe(z.array(origin).min(1)),
   })
   .superRefine((config, ctx) => {
+    if (
+      config.EVENT_AUTOMATION_ENABLED === "true" &&
+      (!config.EVENT_INGESTION_URL ||
+        !config.EVENT_INGESTION_TOKEN ||
+        config.CLERK_ENABLED !== "true" ||
+        !config.EVENT_AUTOMATION_ADMIN_SUBJECT ||
+        !config.PLATFORM_ADMIN_CLERK_USER_IDS.includes(
+          config.EVENT_AUTOMATION_ADMIN_SUBJECT,
+        ) ||
+        !config.EVENT_AUTOMATION_SOURCES.length ||
+        config.EVENT_AUTOMATION_AUTO_PUBLISH_SOURCES.some(
+          (id) => !config.EVENT_AUTOMATION_SOURCES.includes(id),
+        ))
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["EVENT_AUTOMATION_ENABLED"],
+        message:
+          "Configure authorized sources, ingestion and a designated platform administrator",
+      });
+
+    if (
+      Boolean(config.EVENT_INGESTION_URL) !==
+      Boolean(config.EVENT_INGESTION_TOKEN)
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["EVENT_INGESTION_URL"],
+        message: "Configure both ingestion URL and token",
+      });
     if (
       config.PROMOTIONS_DEV_MODE === "true" &&
       (config.NODE_ENV !== "development" ||

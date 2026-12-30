@@ -23,6 +23,7 @@ export function createOrganizerService(options: {
   adminSubjects: readonly string[];
   activationSecret: string;
   clientUrl: string;
+  onActivated?: (subject: string) => Promise<void>;
 }) {
   const { repository, auth, contacts, notifications } = options;
   const administrator = (subject: string) =>
@@ -191,6 +192,8 @@ export function createOrganizerService(options: {
           "Activation changed. Refresh and try again.",
         );
       if (!valid) throw new OrganizerError(400, "Incorrect activation code");
+      // Activation remains durable even if a previously approved claim needs retry.
+      await options.onActivated?.(subject).catch(() => undefined);
       if (contact.email)
         await notifications.email(
           contact.email,

@@ -23,9 +23,9 @@ export function importMetadata(
 }
 
 export function importDraftContent(row: ImportCandidate): EventInput {
-  // Missing facts stay incomplete. The legacy non-nullable price field has a
-  // draft-only zero placeholder; imported drafts require explicit review.
-  const external = row.ticketUrl !== null || (row.priceCents ?? 0) > 0;
+  const mode =
+    row.admissionMode ??
+    (row.ticketUrl ? "EXTERNAL" : row.priceCents === 0 ? "NONE" : "UNKNOWN");
   return {
     title: row.title,
     description: row.description,
@@ -40,14 +40,14 @@ export function importDraftContent(row: ImportCandidate): EventInput {
     address: row.address ?? "",
     city: row.city,
     ageInfo: row.ageInfo ?? "Not confirmed",
-    imageUrl: null,
+    imageUrl: row.imageUrl,
     imageId: null,
     websiteUrl: row.sourceUrl,
     latitude: row.latitude,
     longitude: row.longitude,
-    ticketMode: external ? "EXTERNAL" : "NONE",
+    ticketMode: mode,
     ticketUrl: row.ticketUrl,
-    priceCents: row.priceCents ?? 0,
+    priceCents: row.priceCents,
     capacity: null,
     maxPerOrder: null,
     requestedPromotionPlan: "STANDARD",
@@ -62,9 +62,10 @@ export function missingImportFacts(row: ImportCandidate): string[] {
     ...(row.endsAt ? [] : ["End time"]),
     ...(row.venueName && row.address ? [] : ["Venue/address"]),
     ...(row.ageInfo ? [] : ["Age guidance"]),
+    ...(row.imageUrl ? [] : ["Cover image"]),
     ...(row.priceCents === null ? ["Admission price"] : []),
-    ...(row.priceCents !== null && row.priceCents > 0 && !row.ticketUrl
-      ? ["Ticket link / admission details"]
+    ...(importDraftContent(row).ticketMode === "UNKNOWN"
+      ? ["Admission method"]
       : []),
   ];
 }

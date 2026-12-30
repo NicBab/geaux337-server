@@ -1,0 +1,2 @@
+ALTER TYPE "EventTicketMode" ADD VALUE 'AT_DOOR';
+ALTER TYPE "EventTicketMode" ADD VALUE 'UNKNOWN';

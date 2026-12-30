@@ -1,3 +1,5 @@
+import { createClaimRoutes } from "./modules/events/claims/claims.routes.js";
+import type { ClaimService } from "./modules/events/claims/claims.service.js";
 import { createContactRoutes } from "./modules/contact/contact.routes.js";
 import type { ContactService } from "./modules/contact/contact.service.js";
 import { createEventRoutes } from "./modules/events/events.routes.js";
@@ -29,6 +31,7 @@ export function createApp(options: {
   staffService?: StaffService;
   clientService?: ClientService;
   eventService?: EventService;
+  claimService?: ClaimService;
   contactService?: ContactService;
   authorizedParties: string[];
 }) {
@@ -66,6 +69,11 @@ export function createApp(options: {
     app.use(
       "/api/v1/clients",
       createClientRoutes(options.clientService, options.verifySession),
+    );
+  if (options.claimService)
+    app.use(
+      "/api/v1/event-claims",
+      createClaimRoutes(options.claimService, options.verifySession),
     );
   if (options.eventService)
     app.use(

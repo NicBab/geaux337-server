@@ -1,4 +1,35 @@
 import {
+  readFlyer,
+  flyerCandidates,
+  centralDate,
+} from "./imports/flyer.service.js";
+import type {
+  FlyerExtractInput,
+  FlyerDraftInput,
+} from "./imports/flyer.schemas.js";
+import { InvalidImageError } from "../../platform/image-processing.js";
+import type { GoogleDiscoveryInput } from "./imports/google-discovery.schemas.js";
+import type { AutomationRepository } from "./imports/automation.repository.js";
+import type {
+  AutomationSettings,
+  AutomationSummary,
+} from "./imports/automation.types.js";
+import {
+  automationMissingFacts,
+  occurrenceText,
+  possibleAutomationDuplicate,
+} from "./imports/automation-policy.js";
+import {
+  createImportLocationResolver,
+  sameImportAddress,
+} from "./imports/import-location.service.js";
+import { planImportUpdate } from "./imports/import-update.service.js";
+import type {
+  WebIngestion,
+  webDiscoverySchema,
+} from "./imports/web-ingestion.service.js";
+import type { z as IngestionZ } from "zod";
+import {
   importDraftContent,
   importMetadata,
   missingImportFacts,
@@ -9,6 +40,7 @@ import type {
   DiscoverySearch,
   ImportMetadata,
   ImportSearch,
+  ImportUpdateInput,
 } from "./imports/imports.types.js";
 import {
   emptyImage,
@@ -29,6 +61,7 @@ import {
 import type { EventRepository } from "./events.repository.js";
 import type {
   AdminEventInput,
+  DeleteDraftsInput,
   EngagementInput,
   EventMetricCounts,
   EventContent,
@@ -186,6 +219,18 @@ function normalize(input: EventInput, now: Date): EventContent {
       400,
       "Maximum tickets per order cannot exceed capacity",
     );
+  if (content.ticketMode === "AT_DOOR" && content.priceCents === 0)
+    throw new EventError(
+      400,
+      "Paid-at-door admission must have a positive price or an unknown price",
+    );
+  if (content.ticketMode === "UNKNOWN" && content.priceCents === 0)
+    throw new EventError(
+      400,
+      "Select free admission for a confirmed zero price",
+    );
+  if (content.ticketMode === "NATIVE" && content.priceCents === null)
+    throw new EventError(400, "Native tickets require a price");
   const normalized = {
     ...content,
     schedule,
@@ -244,10 +289,23 @@ function publicView(
   now: Date,
   developmentPromotions: boolean,
 ) {
-  const { promotions, categoryRecord, ...record } = event;
+  const {
+    promotions,
+    categoryRecord,
+    organizationId,
+    importKey,
+    importSource,
+    ...record
+  } = event;
   return {
     ...record,
     categoryLabel: categoryRecord.label,
+    claimable:
+      organizationId === null &&
+      !!importKey &&
+      !!importSource &&
+      event.ticketMode !== "NATIVE" &&
+      displayStatus(event, now) === "PUBLISHED",
     status: displayStatus(event, now),
     promotion: activePromotion(
       event,
@@ -313,8 +371,14 @@ export function createEventService(options: {
   clock?: () => Date;
   searchLocations?: LocationSearch;
   discoverImports?: ImportSearch;
+  webIngestion?: WebIngestion;
+  enrichLocalImports?: (rows: ImportCandidate[]) => Promise<ImportCandidate[]>;
   images?: ImageService;
   developmentPromotions?: boolean;
+  automation?: {
+    settings: AutomationSettings;
+    repository: AutomationRepository;
+  };
 }) {
   const { repository, organizations, auth, adminSubjects } = options;
   const developmentPromotions = options.developmentPromotions === true;
@@ -513,6 +577,7 @@ export function createEventService(options: {
     hostName: string | null = null,
     requestId?: string,
     imported?: ImportMetadata,
+    automated = false,
   ) {
     const now = clock();
     if (requestId) {
@@ -527,12 +592,21 @@ export function createEventService(options: {
     const result = await repository.create(
       scope,
       { ...content, ...cover.fields },
-      decide(
-        scope,
-        publish ? "PUBLISHED" : "DRAFT",
-        publish ? now : null,
-        imported ? "Imported external listing; source review required" : null,
-      ),
+      automated
+        ? {
+            status: "DRAFT",
+            publishedAt: null,
+            actorKind: "SYSTEM",
+            reason: "Scheduled website import; review required",
+          }
+        : decide(
+            scope,
+            publish ? "PUBLISHED" : "DRAFT",
+            publish ? now : null,
+            imported
+              ? "Imported external listing; source review required"
+              : null,
+          ),
       hostName,
       developmentChange(scope, content, publish, now),
       requestId,
@@ -611,6 +685,8 @@ export function createEventService(options: {
     version: number,
     hostName?: string,
     importReviewConfirmed?: boolean,
+    updateReason?: string,
+    automated = false,
   ) {
     const now = clock();
     const event = await find(scope, id);
@@ -665,14 +741,23 @@ export function createEventService(options: {
         now,
         content,
       ),
-      decision: decide(
-        scope,
-        publish ? "PUBLISHED" : "DRAFT",
-        event.publishedAt ?? (publish ? now : null),
-        needsImportReview
-          ? "External listing reviewed and published by platform administrator"
-          : null,
-      ),
+      decision: automated
+        ? {
+            status: publish ? "PUBLISHED" : "DRAFT",
+            publishedAt: publish ? now : null,
+            actorKind: "SYSTEM",
+            reason: publish
+              ? "Automatically published under trusted source policy"
+              : "Scheduled source filled missing details",
+          }
+        : decide(
+            scope,
+            publish ? "PUBLISHED" : "DRAFT",
+            event.publishedAt ?? (publish ? now : null),
+            needsImportReview
+              ? "External listing reviewed and published by platform administrator"
+              : (updateReason ?? null),
+          ),
     });
     if ("error" in result) {
       await cover.rollback();
@@ -701,22 +786,672 @@ export function createEventService(options: {
       row.title,
       row.city,
       new Date(row.startsAt),
+      row.source === "LOCAL_LISTING" ? row.sourceUrl : undefined,
     );
   }
-  async function previewImports(rows: ImportCandidate[], now: Date) {
-    return Promise.all(
-      rows.map(async (candidate) => ({
-        candidate,
-        missing: missingImportFacts(candidate),
-        expired: isImportExpired(candidate, now),
-        match: await importMatch(candidate, now),
-      })),
+  type ImportMatch = NonNullable<Awaited<ReturnType<typeof importMatch>>>;
+  function enrichment(row: ImportCandidate, match: ImportMatch | null) {
+    const changes: Partial<
+      Pick<
+        EventContent,
+        | "imageUrl"
+        | "priceCents"
+        | "ticketMode"
+        | "ticketUrl"
+        | "latitude"
+        | "longitude"
+      >
+    > = {};
+    if (match?.kind !== "IMPORTED") return changes;
+    const event = match.event;
+    if (
+      event.status !== "DRAFT" ||
+      event.organizationId ||
+      event.importReviewedAt
+    )
+      return changes;
+    const candidate = importDraftContent(row);
+    if (
+      event.latitude === null &&
+      event.longitude === null &&
+      row.latitude !== null &&
+      row.longitude !== null &&
+      row.address &&
+      event.city.toLowerCase() === row.city.toLowerCase() &&
+      sameImportAddress(event.address, row.address, row.city)
+    ) {
+      changes.latitude = row.latitude;
+      changes.longitude = row.longitude;
+    }
+    if (!event.imageUrl && !event.imageId && candidate.imageUrl)
+      changes.imageUrl = candidate.imageUrl;
+    // Only fill missing price or method. Never replace confirmed prices, selected links or manual covers.
+    if (
+      event.ticketMode === "UNKNOWN" &&
+      candidate.ticketMode !== "UNKNOWN" &&
+      (event.priceCents === null || event.priceCents === candidate.priceCents)
+    ) {
+      changes.ticketMode = candidate.ticketMode;
+      changes.ticketUrl = candidate.ticketUrl;
+      changes.priceCents = candidate.priceCents;
+    } else if (
+      event.priceCents === null &&
+      candidate.priceCents !== null &&
+      (event.ticketMode === candidate.ticketMode ||
+        event.ticketMode === "UNKNOWN") &&
+      !(event.ticketMode === "AT_DOOR" && candidate.priceCents === 0)
+    ) {
+      changes.priceCents = candidate.priceCents;
+    }
+    return changes;
+  }
+  function canUpdateListing(
+    current: DetailRow,
+    row: ImportCandidate,
+    now: Date,
+  ): current is DetailRow & { status: "DRAFT" | "PUBLISHED" } {
+    return (
+      current.organizationId === null &&
+      (current.status === "DRAFT" ||
+        displayStatus(current, now) === "PUBLISHED") &&
+      (current.status === "DRAFT" || current.status === "PUBLISHED") &&
+      current.ticketMode !== "NATIVE" &&
+      !!current.startsAt &&
+      current.startsAt > now &&
+      current.startsAt.getTime() === new Date(row.startsAt).getTime() &&
+      current.city.toLowerCase() === row.city.toLowerCase() &&
+      !isImportExpired(row, now)
     );
   }
 
+  async function replacementPreview(
+    scope: EventScope,
+    match: ImportMatch,
+    candidate: ImportCandidate,
+    now: Date,
+  ) {
+    if (match.kind === "DUPLICATE" && match.ambiguous) return null;
+    const current = await repository.find(scope, match.id);
+    if (!current || !canUpdateListing(current, candidate, now)) return null;
+    const enrich = planImportUpdate(current, candidate, "ENRICH").changes;
+    const replace = planImportUpdate(current, candidate, "REPLACE").changes;
+    if (!enrich.length && !replace.length) return null;
+    return {
+      version: current.version,
+      published: current.status === "PUBLISHED",
+      enrich,
+      replace,
+    };
+  }
+
+  async function previewImports(
+    scope: EventScope,
+    rows: ImportCandidate[],
+    now: Date,
+  ) {
+    const located = await createImportLocationResolver(
+      options.searchLocations,
+    ).resolveMany(rows);
+    return Promise.all(
+      located.map(async (candidate) => {
+        const match = await importMatch(candidate, now);
+        return {
+          candidate,
+          missing: missingImportFacts(candidate),
+          expired: isImportExpired(candidate, now),
+          match: match
+            ? {
+                id: match.id,
+                kind: match.kind,
+                enrichable:
+                  Object.keys(enrichment(candidate, match)).length > 0,
+                replacement: await replacementPreview(
+                  scope,
+                  match,
+                  candidate,
+                  now,
+                ),
+              }
+            : null,
+        };
+      }),
+    );
+  }
+
+  async function automateSource(sourceId: string): Promise<AutomationSummary> {
+    const settings = options.automation?.settings;
+    if (
+      !settings?.enabled ||
+      !settings.actorSubject ||
+      !settings.sourceIds.includes(sourceId) ||
+      !options.webIngestion
+    )
+      throw new EventError(503, "Scheduled discovery is not configured.");
+    const scope = await adminScope(settings.actorSubject);
+    const registry = await options.webIngestion.sources();
+    if (
+      !registry.sources.some(
+        (source) => source.id === sourceId && source.status === "ENABLED",
+      )
+    )
+      throw new EventError(403, "Scheduled source is not authorized.");
+    const discovery = await options.webIngestion.discover({
+      sourceId,
+      days: settings.days,
+    });
+    const rows = await createImportLocationResolver(
+      options.searchLocations,
+    ).resolveMany(discovery.candidates);
+    const summary: AutomationSummary = {
+      discovered: rows.length,
+      skipped: discovery.skipped,
+      created: 0,
+      enriched: 0,
+      published: 0,
+      duplicates: 0,
+      suppressed: 0,
+      review: 0,
+      failed: 0,
+      issues: [],
+    };
+    function review(row: ImportCandidate, reason: string, eventId?: string) {
+      summary.review++;
+      summary.issues.push({
+        title: row.title,
+        sourceUrl: row.sourceUrl,
+        reason,
+        ...(eventId ? { eventId } : {}),
+      });
+    }
+    for (const row of rows) {
+      const now = clock();
+      let eventId: string | undefined;
+      try {
+        if (isImportExpired(row, now) || new Date(row.startsAt) <= now) {
+          summary.skipped++;
+          continue;
+        }
+        const metadata = importMetadata(row, now);
+        if (
+          await repository.isSuppressedImport(
+            metadata.importKey,
+            row.sourceUrl,
+            row.title,
+            row.city,
+            new Date(row.startsAt),
+          )
+        ) {
+          summary.suppressed++;
+          continue;
+        }
+        const match = await importMatch(row, now);
+        let current: DetailRow;
+        if (match) {
+          eventId = match.id;
+          // Fuzzy/cross-source matches are never automatically merged.
+          if (
+            match.kind !== "IMPORTED" ||
+            match.event.importKey !== metadata.importKey
+          ) {
+            summary.duplicates++;
+            review(
+              row,
+              "Possible duplicate; review the source before merging.",
+              eventId,
+            );
+            continue;
+          }
+          current = await find(scope, match.id);
+          if (
+            current.status !== "DRAFT" ||
+            current.organizationId ||
+            current.publishedAt ||
+            current.importReviewedAt
+          ) {
+            summary.duplicates++;
+            if (
+              current.status === "PUBLISHED" &&
+              canUpdateListing(current, row, now) &&
+              (occurrenceText(current.title) !== occurrenceText(row.title) ||
+                planImportUpdate(current, row, "REPLACE").changes.length > 0)
+            ) {
+              review(
+                row,
+                "Published listing has changed source details; review manually.",
+                current.id,
+              );
+            }
+            continue;
+          }
+          const systemOnly =
+            current.statusHistory.length > 0 &&
+            current.statusHistory.length < 100 &&
+            current.statusHistory.every(
+              (history) => history.actorKind === "SYSTEM",
+            );
+          if (
+            !systemOnly &&
+            current.statusHistory.length < 100 &&
+            current.statusHistory.filter(
+              (history) => history.actorKind !== "SYSTEM",
+            ).length === 1 &&
+            current.statusHistory.at(-1)?.actorKind === "ADMIN" &&
+            current.statusHistory.at(-1)?.eventVersion === 0 &&
+            current.statusHistory.at(-1)?.status === "DRAFT" &&
+            canUpdateListing(current, row, now) &&
+            occurrenceText(current.title) === occurrenceText(row.title) &&
+            current.importSourceUrl === row.sourceUrl
+          ) {
+            const plan = planImportUpdate(current, row, "ENRICH");
+            const replacement = planImportUpdate(current, row, "REPLACE");
+            const conflicts = replacement.changes.some(
+              (change) =>
+                !plan.changes.some(
+                  (fill) =>
+                    fill.label === change.label && fill.after === change.after,
+                ),
+            );
+            if (!conflicts && plan.changes.length) {
+              await update(
+                scope,
+                current.id,
+                plan.input,
+                current.version,
+                plan.hostName,
+                false,
+                undefined,
+                true,
+              );
+              summary.enriched++;
+            }
+            review(
+              row,
+              "Previously imported draft; administrator publication review required.",
+              current.id,
+            );
+            continue;
+          }
+          if (
+            !systemOnly ||
+            !canUpdateListing(current, row, now) ||
+            occurrenceText(current.title) !== occurrenceText(row.title) ||
+            current.importSourceUrl !== row.sourceUrl
+          ) {
+            // Existing operator-managed drafts are kept for manual review, not overwritten.
+            summary.duplicates++;
+            review(
+              row,
+              "Existing draft requires review; use discovery to compare new details.",
+              eventId,
+            );
+            continue;
+          }
+          const plan = planImportUpdate(current, row, "ENRICH");
+          const replacement = planImportUpdate(current, row, "REPLACE");
+          if (
+            replacement.changes.some(
+              (change) =>
+                !plan.changes.some(
+                  (fill) =>
+                    fill.label === change.label && fill.after === change.after,
+                ),
+            )
+          ) {
+            review(
+              row,
+              "Conflicting source details; existing draft retained.",
+              current.id,
+            );
+            continue;
+          }
+          if (plan.changes.length) {
+            const result = await update(
+              scope,
+              current.id,
+              plan.input,
+              current.version,
+              plan.hostName,
+              false,
+              undefined,
+              true,
+            );
+            summary.enriched++;
+            current = await find(scope, result.event.id);
+          }
+        } else {
+          if (
+            possibleAutomationDuplicate(
+              row,
+              await repository.nearbyImportCandidates(
+                row.city,
+                new Date(row.startsAt),
+              ),
+            )
+          ) {
+            summary.duplicates++;
+            review(
+              row,
+              "Nearby event with similar title or venue/time; compare in website discovery.",
+            );
+            continue;
+          }
+          const result = await create(
+            scope,
+            importDraftContent(row),
+            row.hostName ?? "Organizer not confirmed",
+            undefined,
+            metadata,
+            true,
+          );
+          eventId = result.event.id;
+          summary.created++;
+          current = await find(scope, eventId);
+        }
+        const missing = automationMissingFacts(row, now);
+        if (
+          !settings.autoPublishSourceIds.includes(sourceId) ||
+          missing.length
+        ) {
+          review(
+            row,
+            missing.length
+              ? "Verify: " + missing.join(", ")
+              : "Source is configured for draft-only review.",
+            current.id,
+          );
+          continue;
+        }
+        // Publication uses persisted coordinates and content, not an unchecked replacement.
+        // The stored version and full content must still match the trusted occurrence.
+        if (
+          current.status !== "DRAFT" ||
+          current.organizationId ||
+          current.publishedAt ||
+          current.importReviewedAt ||
+          !canUpdateListing(current, row, clock()) ||
+          current.statusHistory.length === 0 ||
+          current.statusHistory.length >= 100 ||
+          current.statusHistory.some(
+            (history) => history.actorKind !== "SYSTEM",
+          )
+        ) {
+          review(
+            row,
+            "Draft changed or was reviewed; automatic publication skipped.",
+            current.id,
+          );
+          continue;
+        }
+        const plan = planImportUpdate(current, row, "REPLACE");
+        if (
+          plan.changes.length ||
+          current.latitude === null ||
+          current.longitude === null ||
+          !current.imageUrl ||
+          current.priceCents === null ||
+          current.ticketMode === "UNKNOWN" ||
+          current.ageInfo === "Not confirmed" ||
+          current.hostName === "Organizer not confirmed"
+        ) {
+          review(
+            row,
+            "Stored details differ or remain incomplete.",
+            current.id,
+          );
+          continue;
+        }
+        await update(
+          scope,
+          current.id,
+          { ...plan.input, intent: "PUBLISH" },
+          current.version,
+          current.hostName,
+          true,
+          undefined,
+          true,
+        );
+        summary.published++;
+      } catch (error) {
+        summary.failed++;
+        review(
+          row,
+          error instanceof EventError || error instanceof ImageError
+            ? error.message
+            : "Processing failed; retry during the next scheduled run.",
+          eventId,
+        );
+      }
+    }
+    return summary;
+  }
+
+  async function createImportDrafts(
+    scope: EventScope,
+    rows: ImportCandidate[],
+    reviewOnly = false,
+    cover?: Buffer,
+  ) {
+    const results = [];
+    const located = await createImportLocationResolver(
+      options.searchLocations,
+    ).resolveMany(rows);
+    for (const [index, row] of located.entries()) {
+      const now = clock();
+      const previous = await importMatch(row, now);
+      if (previous) {
+        if (reviewOnly) {
+          results.push({
+            index,
+            eventId: previous.id,
+            status: previous.kind,
+          });
+          continue;
+        }
+        const changes = enrichment(row, previous);
+        if (
+          previous.kind === "IMPORTED" &&
+          !isImportExpired(row, now) &&
+          Object.keys(changes).length
+        ) {
+          let ok: boolean;
+          try {
+            // Match the ordinary external-cover policy (including reserved R2 URLs).
+            if (changes.imageUrl)
+              await prepareCover(
+                scope,
+                { imageUrl: changes.imageUrl, imageId: null },
+                false,
+              );
+            ok = await repository.enrichImportedDraft(
+              previous.event.importKey ?? importMetadata(row, now).importKey,
+              previous.event,
+              changes,
+            );
+          } catch (error) {
+            if (!(error instanceof EventError || error instanceof ImageError))
+              throw error;
+            results.push({
+              index,
+              status: "FAILED" as const,
+              error: error.message,
+            });
+            continue;
+          }
+          results.push(
+            ok
+              ? { index, eventId: previous.id, status: "ENRICHED" as const }
+              : {
+                  index,
+                  status: "FAILED" as const,
+                  error: "Event changed; refresh import preview and retry.",
+                },
+          );
+        } else
+          results.push({
+            index,
+            eventId: previous.id,
+            status: previous.kind,
+          });
+        continue;
+      }
+      if (isImportExpired(row, now)) {
+        results.push({
+          index,
+          status: "FAILED" as const,
+          error:
+            "Past events or started events with unknown end times cannot be imported.",
+        });
+        continue;
+      }
+      if (
+        reviewOnly &&
+        possibleAutomationDuplicate(
+          row,
+          await repository.nearbyImportCandidates(
+            row.city,
+            new Date(row.startsAt),
+          ),
+        )
+      ) {
+        results.push({
+          index,
+          status: "FAILED" as const,
+          error:
+            "Possible nearby duplicate. Compare in Manage events before creating a new listing.",
+        });
+        continue;
+      }
+      try {
+        const input = importDraftContent(row);
+        if (reviewOnly) input.websiteUrl = null;
+        if (cover)
+          input.imageId = (await requireImages().upload(scope, cover)).imageId;
+        const result = await create(
+          scope,
+          input,
+          row.hostName ?? "Organizer not confirmed",
+          undefined,
+          importMetadata(row, now),
+        );
+        results.push({
+          index,
+          eventId: result.event.id,
+          status: "CREATED" as const,
+          publishVersion:
+            !reviewOnly && missingImportFacts(row).length === 0
+              ? result.event.version
+              : null,
+        });
+      } catch (error) {
+        if (!(error instanceof EventError || error instanceof ImageError))
+          throw error;
+        // A unique-key/serializable conflict may be a concurrent retry.
+        const match = await importMatch(row, now);
+        if (match)
+          results.push({ index, eventId: match.id, status: match.kind });
+        else
+          results.push({
+            index,
+            status: "FAILED" as const,
+            error: error.message,
+          });
+      }
+    }
+    return { results };
+  }
+
   return {
-    async discoverAdminImports(subject: string, input: DiscoverySearch) {
+    // Internal-only call used by the server scheduler, never exposed as an HTTP mutation.
+    automateSource,
+    async automationStatus(subject: string) {
       await adminScope(subject);
+      const settings = options.automation?.settings;
+      const runs = options.automation
+        ? await options.automation.repository.list()
+        : [];
+      return {
+        enabled: settings?.enabled ?? false,
+        intervalHours: settings?.intervalHours ?? 6,
+        days: settings?.days ?? 30,
+        sourceIds: settings?.sourceIds ?? [],
+        autoPublishSourceIds: settings?.autoPublishSourceIds ?? [],
+        runs,
+      };
+    },
+    async listWebSources(subject: string) {
+      await adminScope(subject);
+      if (!options.webIngestion)
+        throw new EventError(503, "Website ingestion is not configured.");
+      try {
+        return await options.webIngestion.sources();
+      } catch {
+        throw new EventError(503, "Website ingestion service is unavailable.");
+      }
+    },
+    async discoverGoogleImports(subject: string, input: GoogleDiscoveryInput) {
+      const scope = await adminScope(subject);
+      if (!options.webIngestion)
+        throw new EventError(503, "Website ingestion is not configured.");
+      let result;
+      try {
+        result = await options.webIngestion.discoverGoogle(input);
+      } catch {
+        throw new EventError(
+          503,
+          "Google discovery unavailable. Check the ingestion service, SERPAPI_API_KEY and search limits.",
+        );
+      }
+      const now = clock();
+      const until = new Date(now.getTime() + input.days * 86400000);
+      const future = result.candidates.filter(
+        (row) =>
+          new Date(row.startsAt) >= now && new Date(row.startsAt) <= until,
+      );
+      const rows = await previewImports(scope, future, now);
+      // Google results are research leads, not authority to replace existing listings.
+      return {
+        rows: rows.map((row) => ({
+          ...row,
+          missing: [
+            ...row.missing,
+            "Verify search result, category and source",
+          ],
+          match: row.match
+            ? { ...row.match, replacement: null, enrichable: false }
+            : null,
+        })),
+        skipped: result.skipped + result.candidates.length - future.length,
+        leads: result.leads,
+        query: result.query,
+        providerRequests: result.providerRequests,
+        nextPage: null,
+      };
+    },
+    async discoverWebImports(
+      subject: string,
+      input: IngestionZ.infer<typeof webDiscoverySchema>,
+    ) {
+      const scope = await adminScope(subject);
+      if (!options.webIngestion)
+        throw new EventError(503, "Website ingestion is not configured.");
+      const now = clock();
+      let result;
+      try {
+        result = await options.webIngestion.discover(input);
+      } catch {
+        throw new EventError(
+          503,
+          "Website discovery unavailable. Check source authorization, publisher access, and ingestion service.",
+        );
+      }
+      return {
+        rows: await previewImports(scope, result.candidates, now),
+        skipped: result.skipped,
+        nextPage: null,
+      };
+    },
+    async discoverAdminImports(subject: string, input: DiscoverySearch) {
+      const scope = await adminScope(subject);
       if (!options.discoverImports)
         throw new EventError(
           503,
@@ -733,63 +1468,181 @@ export function createEventService(options: {
         );
       }
       return {
-        rows: await previewImports(result.candidates, now),
+        rows: await previewImports(scope, result.candidates, now),
         skipped: result.skipped,
         nextPage: result.nextPage,
       };
     },
     async previewAdminImports(subject: string, rows: ImportCandidate[]) {
-      await adminScope(subject);
+      const scope = await adminScope(subject);
       return {
-        rows: await previewImports(rows, clock()),
+        rows: await previewImports(
+          scope,
+          options.enrichLocalImports
+            ? await options.enrichLocalImports(rows)
+            : rows,
+          clock(),
+        ),
         skipped: 0,
         nextPage: null,
       };
     },
-    async createAdminImportDrafts(subject: string, rows: ImportCandidate[]) {
+    async updateAdminImport(subject: string, request: ImportUpdateInput) {
+      const scope = await adminScope(subject);
+      const now = clock();
+      const match = await importMatch(request.candidate, now);
+      if (
+        !match ||
+        match.id !== request.id ||
+        (match.kind === "DUPLICATE" && match.ambiguous)
+      )
+        throw new EventError(
+          409,
+          "The listing match changed or is ambiguous. Refresh discovery.",
+        );
+      const current = await find(scope, request.id);
+      checkVersion(current, request.version);
+      if (!canUpdateListing(current, request.candidate, now))
+        throw new EventError(
+          409,
+          "This listing cannot be updated from discovery. Open Manage events to review it.",
+        );
+      const candidate = await createImportLocationResolver(
+        options.searchLocations,
+      ).resolve(request.candidate);
+      const plan = planImportUpdate(current, candidate, request.mode);
+      if (!plan.changes.length)
+        throw new EventError(409, "No eligible information to update.");
+      const result = await update(
+        scope,
+        current.id,
+        plan.input,
+        current.version,
+        plan.hostName,
+        true,
+        request.mode === "ENRICH"
+          ? "External listing enriched after administrator review"
+          : "External listing details replaced after administrator review",
+      );
+      return { eventId: result.event.id };
+    },
+    async createAdminImportDrafts(
+      subject: string,
+      rows: ImportCandidate[],
+      reviewOnly = false,
+    ) {
+      return createImportDrafts(await adminScope(subject), rows, reviewOnly);
+    },
+    async extractAdminFlyer(subject: string, input: FlyerExtractInput) {
+      await adminScope(subject);
+      if (!options.webIngestion)
+        throw new EventError(503, "Ingestion is not configured.");
+      let image;
+      try {
+        image = await readFlyer(input.imageBase64);
+      } catch (error) {
+        if (error instanceof InvalidImageError)
+          throw new EventError(400, error.message);
+        throw error;
+      }
+      try {
+        const categories = (await repository.listCategories()).map(
+          (row) => row.id,
+        );
+        return await options.webIngestion.extractFlyer({
+          imageBase64: image.bytes.toString("base64"),
+          caption: input.caption,
+          venue: input.venue,
+          categories,
+          referenceDate: centralDate(clock()),
+        });
+      } catch {
+        throw new EventError(
+          503,
+          "AI extraction unavailable. Check ingestion OPENAI_API_KEY, model and quota.",
+        );
+      }
+    },
+    async createAdminFlyerDrafts(subject: string, input: FlyerDraftInput) {
+      const scope = await adminScope(subject);
+      let image;
+      try {
+        image = await readFlyer(input.imageBase64);
+      } catch (error) {
+        if (error instanceof InvalidImageError)
+          throw new EventError(400, error.message);
+        throw error;
+      }
+      return createImportDrafts(
+        scope,
+        flyerCandidates(input.candidates, input.sourceUrl, image.hash),
+        true,
+        input.reuseAuthorized ? image.bytes : undefined,
+      );
+    },
+    async publishAdminImports(
+      subject: string,
+      rows: { id: string; version: number }[],
+    ) {
       const scope = await adminScope(subject);
       const results = [];
-      for (const [index, row] of rows.entries()) {
-        const now = clock();
-        const previous = await importMatch(row, now);
-        if (previous) {
-          results.push({ index, eventId: previous.id, status: previous.kind });
-          continue;
-        }
-        if (isImportExpired(row, now)) {
-          results.push({
-            index,
-            status: "FAILED" as const,
-            error:
-              "Past events or started events with unknown end times cannot be imported.",
-          });
-          continue;
-        }
+      for (const row of rows) {
         try {
-          const result = await create(
-            scope,
-            importDraftContent(row),
-            row.hostName ?? "Organizer not confirmed",
-            undefined,
-            importMetadata(row, now),
-          );
-          results.push({
-            index,
-            eventId: result.event.id,
-            status: "CREATED" as const,
-          });
+          const event = await find(scope, row.id);
+          checkVersion(event, row.version);
+          if (
+            event.organizationId ||
+            !event.importSource ||
+            event.importReviewedAt ||
+            event.status !== "DRAFT"
+          )
+            throw new EventError(
+              409,
+              "Only unreviewed platform import drafts can be batch published",
+            );
+          if (
+            event.priceCents === null ||
+            event.ticketMode === "UNKNOWN" ||
+            (!event.imageUrl && !event.imageId)
+          )
+            throw new EventError(
+              400,
+              "Complete imported cover and admission before bulk publishing",
+            );
+          const input: EventInput = {
+            title: event.title,
+            description: event.description,
+            category: event.category,
+            startsAt: event.startsAt,
+            endsAt: event.endsAt,
+            schedule: event.schedule,
+            venueName: event.venueName,
+            address: event.address,
+            city: event.city,
+            ageInfo: event.ageInfo,
+            imageId: event.imageId,
+            imageUrl: event.imageId ? null : event.imageUrl,
+            websiteUrl: event.websiteUrl,
+            latitude: event.latitude,
+            longitude: event.longitude,
+            ticketMode: event.ticketMode,
+            ticketUrl: event.ticketUrl,
+            priceCents: event.priceCents,
+            capacity: event.capacity,
+            maxPerOrder: event.maxPerOrder,
+            requestedPromotionPlan: event.requestedPromotionPlan,
+            intent: "PUBLISH",
+          };
+          await update(scope, row.id, input, row.version, event.hostName, true);
+          results.push({ id: row.id, status: "PUBLISHED" as const });
         } catch (error) {
-          if (!(error instanceof EventError)) throw error;
-          // A unique-key/serializable conflict may be a concurrent retry.
-          const match = await importMatch(row, now);
-          if (match)
-            results.push({ index, eventId: match.id, status: match.kind });
-          else
-            results.push({
-              index,
-              status: "FAILED" as const,
-              error: error.message,
-            });
+          if (!(error instanceof EventError || error instanceof ImageError))
+            throw error;
+          results.push({
+            id: row.id,
+            status: "FAILED" as const,
+            error: error.message,
+          });
         }
       }
       return { results };
@@ -838,6 +1691,45 @@ export function createEventService(options: {
     ) {
       const scope = await scopeFor(subject, organizationId, true);
       return requireImages().readPreview(scope, imageId);
+    },
+    async backfillImportLocations(
+      subject: string,
+      events: { id: string; version: number }[],
+    ) {
+      const scope = await adminScope(subject);
+      if (!options.searchLocations)
+        throw new EventError(503, "Address search is not configured.");
+      const now = clock();
+      const eligible = await repository.findUnmappedImports(scope, events, now);
+      const located = await createImportLocationResolver(
+        options.searchLocations,
+      ).resolveMany(eligible);
+      const results: {
+        id: string;
+        status: "MAPPED" | "UNRESOLVED" | "SKIPPED";
+      }[] = [];
+      for (const entry of events) {
+        const row = located.find((candidate) => candidate.id === entry.id);
+        if (!row) {
+          results.push({ id: entry.id, status: "SKIPPED" });
+        } else if (row.latitude === null || row.longitude === null) {
+          results.push({ id: entry.id, status: "UNRESOLVED" });
+        } else {
+          const updated = await repository.setImportLocation(
+            scope,
+            row.id,
+            row.version,
+            row.latitude,
+            row.longitude,
+            clock(),
+          );
+          results.push({
+            id: entry.id,
+            status: updated ? "MAPPED" : "SKIPPED",
+          });
+        }
+      }
+      return { results };
     },
     async adminLocationSearch(
       subject: string,
@@ -1037,6 +1929,21 @@ export function createEventService(options: {
       }: AdminEventInput & { requestId?: string },
     ) {
       return create(await adminScope(subject), input, hostName, requestId);
+    },
+    async deleteAdminDrafts(subject: string, input: DeleteDraftsInput) {
+      const scope = await adminScope(subject);
+      const result = await repository.deletePlatformDrafts(scope, input.events);
+      if ("error" in result)
+        throw new EventError(
+          409,
+          "Selection changed or contains a protected event. No drafts were deleted. Refresh and select only unpublished platform drafts.",
+        );
+      console.info("Platform event drafts deleted", {
+        actorUserId: scope.userId,
+        eventIds: result.deletedIds,
+        reason: input.reason,
+      });
+      return result;
     },
     async duplicateAdminEvent(
       subject: string,

@@ -20,6 +20,8 @@ enum EventTicketMode {
   NONE
   EXTERNAL
   NATIVE
+  AT_DOOR
+  UNKNOWN
 }
 
 enum EventPromotionPlan {
@@ -65,7 +67,7 @@ model Event {
   longitude              Float?
   ticketMode             EventTicketMode      @default(NONE)
   ticketUrl              String?
-  priceCents             Int                  @default(0)
+  priceCents             Int?                 @default(0)
   capacity               Int?
   maxPerOrder            Int?
   requestedPromotionPlan EventPromotionPlan   @default(STANDARD)
@@ -83,6 +85,7 @@ model Event {
   engagements            EventEngagement[]
   promotions             EventPromotion[]
   schedule               EventSchedule[]
+  claims                 EventClaim[]
 
   @@index([organizationId, status, startsAt])
   @@index([status, archiveAt, startsAt])
@@ -184,4 +187,93 @@ model EventSchedule {
 
   @@unique([eventId, startsAt])
   @@index([startsAt, endsAt])
+}
+
+// Persistent last-run state and lease per explicitly configured website source.
+model EventIngestionRun {
+  sourceId   String    @id
+  runId      String    @db.Uuid
+  status     String
+  startedAt  DateTime
+  finishedAt DateTime?
+  nextRunAt  DateTime
+  leaseUntil DateTime
+  summary    Json?
+}
+
+// Discarded import occurrences are not resurrected by unattended discovery.
+model EventImportSuppression {
+  importKey String    @id
+  sourceUrl String
+  title     String
+  city      String
+  startsAt  DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([sourceUrl, startsAt])
+}
+
+enum EventClaimStatus {
+  PENDING
+  APPROVED
+  TRANSFERRED
+  REJECTED
+}
+
+// Claim evidence and review remain private; a transfer never creates a new event.
+model EventClaim {
+  id                        String               @id @default(uuid()) @db.Uuid
+  eventId                   String               @db.Uuid
+  event                     Event                @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  applicationId             String               @db.Uuid
+  application               OrganizerApplication @relation(fields: [applicationId], references: [id], onDelete: Restrict)
+  eventVersion              Int
+  venueName                 String
+  venueAddress              String
+  venueCity                 String
+  relationship              String
+  evidence                  String
+  officialUrl               String
+  requestVenueVerification  Boolean              @default(false)
+  status                    EventClaimStatus     @default(PENDING)
+  reviewedByUserId          String?              @db.Uuid
+  reviewReason              String?
+  reviewedAt                DateTime?
+  verifyVenue               Boolean              @default(false)
+  transferredAt             DateTime?
+  transferredOrganizationId String?              @db.Uuid
+  createdAt                 DateTime             @default(now())
+
+  history EventClaimAudit[]
+
+  @@index([applicationId, status, createdAt])
+  @@index([eventId, status])
+  @@index([status, createdAt])
+}
+
+// Only an explicit administrator decision for a claim establishes this scope.
+model VerifiedEventVenue {
+  id               String       @id @default(uuid()) @db.Uuid
+  organizationId   String       @db.Uuid
+  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  venueName        String
+  address          String
+  city             String
+  verifiedByUserId String       @db.Uuid
+  verifiedAt       DateTime     @default(now())
+
+  @@unique([organizationId, venueName, address, city])
+  @@index([organizationId])
+}
+
+model EventClaimAudit {
+  id          String           @id @default(uuid()) @db.Uuid
+  claimId     String           @db.Uuid
+  claim       EventClaim       @relation(fields: [claimId], references: [id], onDelete: Restrict)
+  actorUserId String           @db.Uuid
+  status      EventClaimStatus
+  reason      String?
+  createdAt   DateTime         @default(now())
+
+  @@index([claimId, createdAt])
 }

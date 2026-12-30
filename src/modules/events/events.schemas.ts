@@ -69,9 +69,11 @@ const content = z
     websiteUrl: optionalUrl,
     latitude: z.number().finite().min(-90).max(90).nullable().default(null),
     longitude: z.number().finite().min(-180).max(180).nullable().default(null),
-    ticketMode: z.enum(["NONE", "EXTERNAL", "NATIVE"]).default("NONE"),
+    ticketMode: z
+      .enum(["NONE", "EXTERNAL", "NATIVE", "AT_DOOR", "UNKNOWN"])
+      .default("NONE"),
     ticketUrl: optionalUrl,
-    priceCents: z.number().int().min(0).max(10000000).default(0),
+    priceCents: z.number().int().min(0).max(10000000).nullable().default(0),
     capacity: z.number().int().min(1).max(100000).nullable().default(null),
     maxPerOrder: z.number().int().min(1).max(100).nullable().default(null),
     requestedPromotionPlan: z
@@ -180,3 +182,33 @@ export const locationSearchSchema = z
     city: z.string().trim().min(1).max(100),
   })
   .strict();
+
+export const deleteDraftsSchema = z
+  .object({
+    confirmed: z.literal(true),
+    reason: z.string().trim().min(1).max(500),
+    events: z
+      .array(z.object({ id: eventIdSchema, version }).strict())
+      .min(1)
+      .max(50),
+  })
+  .strict()
+  .refine(
+    (input) =>
+      new Set(input.events.map((row) => row.id)).size === input.events.length,
+    "Duplicate event IDs",
+  );
+
+export const backfillImportLocationsSchema = z
+  .object({
+    events: z
+      .array(z.object({ id: eventIdSchema, version }).strict())
+      .min(1)
+      .max(25),
+  })
+  .strict()
+  .refine(
+    (input) =>
+      new Set(input.events.map((row) => row.id)).size === input.events.length,
+    "Duplicate event IDs",
+  );

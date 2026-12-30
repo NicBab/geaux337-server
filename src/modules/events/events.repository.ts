@@ -2,6 +2,7 @@ import type { ImportMetadata } from "./imports/imports.types.js";
 import { Prisma, type PrismaClient } from "../../generated/prisma/client.js";
 import type {
   EngagementInput,
+  DeleteDraftsInput,
   EventContent,
   EventDecision,
   EventScope,
@@ -23,6 +24,9 @@ import { createAnalyticsRepository } from "./analytics/analytics.repository.js";
 
 const publicFields = {
   id: true,
+  organizationId: true,
+  importKey: true,
+  importSource: true,
   hostName: true,
   title: true,
   description: true,
@@ -173,6 +177,7 @@ function statusFilter(
 }
 
 const failure = (error: EventWriteFailure) => ({ error });
+class DraftDeletionConflict extends Error {}
 
 export function createEventRepository(prisma: PrismaClient) {
   const analytics = createAnalyticsRepository(prisma);
@@ -384,27 +389,305 @@ export function createEventRepository(prisma: PrismaClient) {
         select: decisionFields,
       }),
 
+    deletePlatformDrafts: async (
+      scope: Extract<EventScope, { kind: "ADMIN" }>,
+      events: DeleteDraftsInput["events"],
+    ) => {
+      if (scope.kind !== "ADMIN") return failure("scope");
+      const ids = events.map((event) => event.id);
+      try {
+        return await atomic(async (tx) => {
+          // Lock all eligible rows by incrementing their versions. A mixed, stale
+          // or protected selection rolls back in full before any deletion.
+          const locked = await tx.event.updateMany({
+            where: {
+              organizationId: null,
+              status: "DRAFT",
+              publishedAt: null,
+              ticketMode: { not: "NATIVE" },
+              savedBy: { none: {} },
+              engagements: { none: {} },
+              promotions: { none: {} },
+              statusHistory: {
+                every: {
+                  status: "DRAFT",
+                  OR: [{ previousStatus: null }, { previousStatus: "DRAFT" }],
+                },
+              },
+              OR: events.map((event) => ({
+                id: event.id,
+                version: event.version,
+              })),
+            },
+            data: { version: { increment: 1 } },
+          });
+          if (locked.count !== ids.length) throw new DraftDeletionConflict();
+          const imports = await tx.event.findMany({
+            where: {
+              id: { in: ids },
+              importKey: { not: null },
+              importSourceUrl: { not: null },
+            },
+            select: {
+              importKey: true,
+              importSourceUrl: true,
+              title: true,
+              city: true,
+              startsAt: true,
+            },
+          });
+          await tx.eventImportSuppression.createMany({
+            data: imports.flatMap((row) =>
+              row.importKey && row.importSourceUrl
+                ? [
+                    {
+                      importKey: row.importKey,
+                      sourceUrl: row.importSourceUrl,
+                      title: row.title,
+                      city: row.city,
+                      startsAt: row.startsAt,
+                    },
+                  ]
+                : [],
+            ),
+            skipDuplicates: true,
+          });
+          // Only draft-local schedule/history records are removed. Consumer
+          // records, promotions and managed image storage are never deleted.
+          await tx.eventSchedule.deleteMany({
+            where: { eventId: { in: ids } },
+          });
+          await tx.eventStatusHistory.deleteMany({
+            where: { eventId: { in: ids } },
+          });
+          const removed = await tx.event.deleteMany({
+            where: {
+              id: { in: ids },
+              organizationId: null,
+              status: "DRAFT",
+              publishedAt: null,
+            },
+          });
+          if (removed.count !== ids.length) throw new DraftDeletionConflict();
+          return { deletedIds: ids };
+        });
+      } catch (error) {
+        if (
+          error instanceof DraftDeletionConflict ||
+          (error instanceof Prisma.PrismaClientKnownRequestError &&
+            error.code === "P2003")
+        )
+          return failure("conflict");
+        throw error;
+      }
+    },
+
+    enrichImportedDraft: async (
+      key: string,
+      current: { id: string; version: number },
+      changes: Partial<
+        Pick<
+          EventContent,
+          | "imageUrl"
+          | "priceCents"
+          | "ticketMode"
+          | "ticketUrl"
+          | "latitude"
+          | "longitude"
+        >
+      >,
+    ) => {
+      const result = await prisma.event.updateMany({
+        where: {
+          id: current.id,
+          version: current.version,
+          importKey: key,
+          organizationId: null,
+          status: "DRAFT",
+          importReviewedAt: null,
+        },
+        data: { ...changes, version: { increment: 1 } },
+      });
+      return result.count === 1;
+    },
+
+    findUnmappedImports: (
+      scope: Extract<EventScope, { kind: "ADMIN" }>,
+      events: { id: string; version: number }[],
+      now: Date,
+    ) =>
+      prisma.event.findMany({
+        where: {
+          ...eventScope(scope),
+          organizationId: null,
+          importSource: { not: null },
+          latitude: null,
+          longitude: null,
+          address: { not: "" },
+          AND: [
+            { OR: events.map(({ id, version }) => ({ id, version })) },
+            {
+              OR: [
+                { status: "DRAFT" },
+                { status: "PUBLISHED", endsAt: { gt: now } },
+              ],
+            },
+          ],
+        },
+        select: {
+          id: true,
+          version: true,
+          address: true,
+          city: true,
+          latitude: true,
+          longitude: true,
+        },
+      }),
+    setImportLocation: async (
+      scope: Extract<EventScope, { kind: "ADMIN" }>,
+      id: string,
+      version: number,
+      latitude: number,
+      longitude: number,
+      now: Date,
+    ) => {
+      const result = await prisma.event.updateMany({
+        where: {
+          ...eventScope(scope),
+          id,
+          version,
+          organizationId: null,
+          importSource: { not: null },
+          latitude: null,
+          longitude: null,
+          OR: [
+            { status: "DRAFT" },
+            { status: "PUBLISHED", endsAt: { gt: now } },
+          ],
+        },
+        data: { latitude, longitude, version: { increment: 1 } },
+      });
+      return result.count === 1;
+    },
+    isSuppressedImport: async (
+      key: string,
+      sourceUrl: string,
+      title: string,
+      city: string,
+      startsAt: Date,
+    ) =>
+      Boolean(
+        await prisma.eventImportSuppression.findFirst({
+          where: {
+            OR: [
+              { importKey: key },
+              {
+                sourceUrl,
+                title: { equals: title, mode: "insensitive" },
+                city: { equals: city, mode: "insensitive" },
+                startsAt,
+              },
+            ],
+          },
+          select: { importKey: true },
+        }),
+      ),
+    nearbyImportCandidates: (city: string, startsAt: Date) =>
+      prisma.event.findMany({
+        where: {
+          city: { equals: city, mode: "insensitive" },
+          startsAt: {
+            gte: new Date(startsAt.getTime() - 90 * 60000),
+            lte: new Date(startsAt.getTime() + 90 * 60000),
+          },
+        },
+        select: { id: true, title: true, venueName: true, startsAt: true },
+        take: 101,
+      }),
     findImportMatch: async (
       key: string,
       title: string,
       city: string,
       startsAt: Date,
+      sourceUrl?: string,
     ) => {
       const imported = await prisma.event.findUnique({
         where: { importKey: key },
-        select: { id: true },
+        select: {
+          id: true,
+          version: true,
+          status: true,
+          organizationId: true,
+          importReviewedAt: true,
+          importKey: true,
+          address: true,
+          city: true,
+          latitude: true,
+          longitude: true,
+          imageId: true,
+          imageUrl: true,
+          priceCents: true,
+          ticketMode: true,
+          ticketUrl: true,
+        },
       });
-      if (imported) return { id: imported.id, kind: "IMPORTED" as const };
-      const duplicate = await prisma.event.findFirst({
+      if (imported)
+        return { id: imported.id, kind: "IMPORTED" as const, event: imported };
+      if (sourceUrl) {
+        const prior = await prisma.event.findMany({
+          where: {
+            title: { equals: title, mode: "insensitive" },
+            city: { equals: city, mode: "insensitive" },
+            startsAt,
+            importSourceUrl: sourceUrl,
+            importSource: "LOCAL_LISTING",
+            importKey: { not: null },
+            organizationId: null,
+            status: "DRAFT",
+            importReviewedAt: null,
+          },
+          select: {
+            id: true,
+            version: true,
+            status: true,
+            organizationId: true,
+            importReviewedAt: true,
+            importKey: true,
+            address: true,
+            city: true,
+            latitude: true,
+            longitude: true,
+            imageId: true,
+            imageUrl: true,
+            priceCents: true,
+            ticketMode: true,
+            ticketUrl: true,
+          },
+          take: 2,
+        });
+        if (prior.length === 1)
+          return {
+            id: prior[0]!.id,
+            kind: "IMPORTED" as const,
+            event: prior[0]!,
+          };
+      }
+      const duplicates = await prisma.event.findMany({
         where: {
           title: { equals: title, mode: "insensitive" },
           city: { equals: city, mode: "insensitive" },
           startsAt,
         },
         select: { id: true },
+        orderBy: { id: "asc" },
+        take: 2,
       });
-      return duplicate
-        ? { id: duplicate.id, kind: "DUPLICATE" as const }
+      return duplicates[0]
+        ? {
+            id: duplicates[0].id,
+            kind: "DUPLICATE" as const,
+            ambiguous: duplicates.length > 1,
+          }
         : null;
     },
 
@@ -437,6 +720,23 @@ export function createEventRepository(prisma: PrismaClient) {
         if (imported) {
           if (scope.kind !== "ADMIN" || decision.status !== "DRAFT")
             return failure("scope");
+          if (
+            decision.actorKind === "SYSTEM" &&
+            (await tx.eventImportSuppression.findFirst({
+              where: {
+                OR: [
+                  { importKey: imported.importKey },
+                  {
+                    sourceUrl: imported.importSourceUrl,
+                    title: { equals: content.title, mode: "insensitive" },
+                    city: { equals: content.city, mode: "insensitive" },
+                    startsAt: content.startsAt,
+                  },
+                ],
+              },
+            }))
+          )
+            return failure("conflict");
           const duplicate = await tx.event.findFirst({
             where: {
               OR: [
@@ -482,7 +782,8 @@ export function createEventRepository(prisma: PrismaClient) {
             publishedAt: decision.publishedAt,
             statusHistory: {
               create: {
-                actorUserId: scope.userId,
+                actorUserId:
+                  decision.actorKind === "SYSTEM" ? null : scope.userId,
                 actorKind: decision.actorKind,
                 status: decision.status,
                 reason: decision.reason,
@@ -610,11 +911,15 @@ export function createEventRepository(prisma: PrismaClient) {
             changes.promotionAdjustment.now,
           );
         }
-        if (current.status !== changes.decision.status) {
+        if (
+          current.status !== changes.decision.status ||
+          changes.decision.reason
+        ) {
           await tx.eventStatusHistory.create({
             data: {
               eventId: current.id,
-              actorUserId: scope.userId,
+              actorUserId:
+                changes.decision.actorKind === "SYSTEM" ? null : scope.userId,
               actorKind: changes.decision.actorKind,
               previousStatus: current.status,
               status: changes.decision.status,

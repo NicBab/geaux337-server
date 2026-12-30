@@ -71,6 +71,54 @@ export function createEventRoutes(
   );
   const importLimit = createEventImportLimiter();
   const importBody = json({ limit: "512kb", inflate: false });
+  const flyerBody = json({ limit: "14mb", inflate: false });
+  router.post(
+    "/admin/imports/flyer-extract",
+    session,
+    importLimit,
+    flyerBody,
+    controllers.extractAdminFlyer,
+  );
+  router.post(
+    "/admin/imports/flyer-drafts",
+    session,
+    importLimit,
+    flyerBody,
+    controllers.createAdminFlyerDrafts,
+  );
+  router.get(
+    "/admin/imports/automation",
+    session,
+    importLimit,
+    controllers.automationStatus,
+  );
+  router.get(
+    "/admin/imports/web-sources",
+    session,
+    importLimit,
+    controllers.listWebSources,
+  );
+  router.post(
+    "/admin/imports/google-drafts",
+    session,
+    importLimit,
+    importBody,
+    controllers.createGoogleDrafts,
+  );
+  router.post(
+    "/admin/imports/google-discover",
+    session,
+    importLimit,
+    body,
+    controllers.discoverGoogleImports,
+  );
+  router.post(
+    "/admin/imports/web-discover",
+    session,
+    importLimit,
+    body,
+    controllers.discoverWebImports,
+  );
   router.post(
     "/admin/imports/discover",
     session,
@@ -92,12 +140,40 @@ export function createEventRoutes(
     importBody,
     controllers.createAdminImportDrafts,
   );
+  router.post(
+    "/admin/imports/map-missing",
+    session,
+    importLimit,
+    body,
+    controllers.backfillImportLocations,
+  );
+  router.post(
+    "/admin/imports/update",
+    session,
+    importLimit,
+    importBody,
+    controllers.updateAdminImport,
+  );
+  router.post(
+    "/admin/imports/publish",
+    session,
+    importLimit,
+    body,
+    controllers.publishAdminImports,
+  );
   router.get("/admin/analytics", session, controllers.adminAnalytics);
   router.get("/saved", session, controllers.savedList);
   router.post("/:id/save", session, controllers.save);
   router.post("/:id/unsave", session, controllers.unsave);
   router.get("/admin", session, controllers.adminList);
   router.post("/admin", session, body, controllers.adminCreate);
+  router.post(
+    "/admin/drafts/delete",
+    session,
+    importLimit,
+    body,
+    controllers.deleteAdminDrafts,
+  );
   router.get("/admin/:id", session, controllers.adminDetail);
   router.post(
     "/admin/:id/duplicate",

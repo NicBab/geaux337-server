@@ -1,7 +1,18 @@
 import {
+  flyerExtractSchema,
+  flyerDraftsSchema,
+} from "./imports/flyer.schemas.js";
+import {
+  googleDiscoverySchema,
+  googleDraftsSchema,
+} from "./imports/google-discovery.schemas.js";
+import { webDiscoverySchema } from "./imports/web-ingestion.service.js";
+import {
   discoverySearchSchema,
   localImportPreviewSchema,
   importDraftsSchema,
+  publishImportsSchema,
+  updateImportSchema,
 } from "./imports/imports.schemas.js";
 import type { Request, RequestHandler } from "express";
 import type { z } from "zod";
@@ -11,10 +22,12 @@ import { EventError, type EventService } from "./events.service.js";
 import {
   analyticsRangeSchema,
   locationSearchSchema,
+  backfillImportLocationsSchema,
   engagementSchema,
   cancelEventSchema,
   createAdminEventRequestSchema,
   duplicateEventSchema,
+  deleteDraftsSchema,
   createCategorySchema,
   createEventRequestSchema,
   eventIdSchema,
@@ -87,6 +100,21 @@ export function eventControllers(service: EventService) {
     return req.body;
   };
   return {
+    automationStatus: protectedResponse((subject) =>
+      service.automationStatus(subject),
+    ),
+    listWebSources: protectedResponse((subject) =>
+      service.listWebSources(subject),
+    ),
+    discoverGoogleImports: protectedResponse((subject, req) =>
+      service.discoverGoogleImports(
+        subject,
+        parse(googleDiscoverySchema, req.body),
+      ),
+    ),
+    discoverWebImports: protectedResponse((subject, req) =>
+      service.discoverWebImports(subject, parse(webDiscoverySchema, req.body)),
+    ),
     discoverAdminImports: protectedResponse((subject, req) =>
       service.discoverAdminImports(
         subject,
@@ -99,10 +127,35 @@ export function eventControllers(service: EventService) {
         parse(localImportPreviewSchema, req.body).candidates,
       ),
     ),
+    extractAdminFlyer: protectedResponse((subject, req) =>
+      service.extractAdminFlyer(subject, parse(flyerExtractSchema, req.body)),
+    ),
+    createAdminFlyerDrafts: protectedResponse((subject, req) =>
+      service.createAdminFlyerDrafts(
+        subject,
+        parse(flyerDraftsSchema, req.body),
+      ),
+    ),
+    createGoogleDrafts: protectedResponse((subject, req) =>
+      service.createAdminImportDrafts(
+        subject,
+        parse(googleDraftsSchema, req.body).candidates,
+        true,
+      ),
+    ),
     createAdminImportDrafts: protectedResponse((subject, req) =>
       service.createAdminImportDrafts(
         subject,
         parse(importDraftsSchema, req.body).candidates,
+      ),
+    ),
+    updateAdminImport: protectedResponse((subject, req) =>
+      service.updateAdminImport(subject, parse(updateImportSchema, req.body)),
+    ),
+    publishAdminImports: protectedResponse((subject, req) =>
+      service.publishAdminImports(
+        subject,
+        parse(publishImportsSchema, req.body).events,
       ),
     ),
     adminUploadImage: protectedResponse(
@@ -126,6 +179,12 @@ export function eventControllers(service: EventService) {
         subject,
         id(req, "organizationId"),
         id(req, "imageId"),
+      ),
+    ),
+    backfillImportLocations: protectedResponse((subject, req) =>
+      service.backfillImportLocations(
+        subject,
+        parse(backfillImportLocationsSchema, req.body).events,
       ),
     ),
     adminLocationSearch: protectedResponse((subject, req) =>
@@ -206,6 +265,9 @@ export function eventControllers(service: EventService) {
         input.requestId,
       );
     }, 201),
+    deleteAdminDrafts: protectedResponse((subject, req) =>
+      service.deleteAdminDrafts(subject, parse(deleteDraftsSchema, req.body)),
+    ),
     adminDuplicate: protectedResponse((subject, req) => {
       const input = parse(duplicateEventSchema, req.body);
       return service.duplicateAdminEvent(

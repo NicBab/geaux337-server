@@ -6,6 +6,7 @@ import type {
 } from "../../generated/prisma/client.js";
 import type {
   createEventSchema,
+  deleteDraftsSchema,
   createAdminEventSchema,
   managementEventListSchema,
   publicEventListSchema,
@@ -30,7 +31,7 @@ export type EventScope =
 export type EventDisplayStatus = EventStatus | "PASSED";
 export type EventDecision = {
   status: EventStatus;
-  actorKind: Exclude<EventActorKind, "SYSTEM">;
+  actorKind: EventActorKind;
   reason: string | null;
   publishedAt: Date | null;
 };
@@ -79,3 +80,5 @@ export type PromotionChange =
 export type PromotionAdjustment =
   | { action: "REVOKE"; revokedAt: Date; reason: string }
   | { action: "SHORTEN"; endsAt: Date };
+
+export type DeleteDraftsInput = z.infer<typeof deleteDraftsSchema>;

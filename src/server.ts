@@ -1,3 +1,14 @@
+import { createClaimRepository } from "./modules/events/claims/claims.repository.js";
+import {
+  createClaimService,
+  type ClaimService,
+} from "./modules/events/claims/claims.service.js";
+import { createAutomationRepository } from "./modules/events/imports/automation.repository.js";
+import { createAutomationScheduler } from "./modules/events/imports/automation.service.js";
+import type { AutomationSettings } from "./modules/events/imports/automation.types.js";
+import { createWebIngestion } from "./modules/events/imports/web-ingestion.service.js";
+import { createPublicHtmlReader } from "./platform/public-https.js";
+import { createLocalListingEnricher } from "./modules/events/imports/local-listings.service.js";
 import { createTicketmasterDiscovery } from "./modules/events/imports/ticketmaster.service.js";
 import { createContactService } from "./modules/contact/contact.service.js";
 import { createR2Storage } from "./platform/r2-storage.js";
@@ -48,8 +59,19 @@ const organizerService =
         adminSubjects: env.PLATFORM_ADMIN_CLERK_USER_IDS,
         activationSecret: env.ORGANIZER_ACTIVATION_SECRET,
         clientUrl: env.CLIENT_URL,
+        onActivated: async (subject) => {
+          await claimService?.finalize(subject);
+        },
       })
     : undefined;
+const claimService: ClaimService | undefined = organizerService
+  ? createClaimService({
+      repository: createClaimRepository(prisma),
+      auth: authService,
+      organizers: organizerService,
+      adminSubjects: env.PLATFORM_ADMIN_CLERK_USER_IDS,
+    })
+  : undefined;
 const organizationService = verifySession
   ? createOrganizationService({
       repository: createOrganizationRepository(prisma),
@@ -73,14 +95,37 @@ const r2Storage =
         publicBaseUrl: env.R2_PUBLIC_BASE_URL,
       })
     : undefined;
+const automationSettings: AutomationSettings = {
+  enabled: env.EVENT_AUTOMATION_ENABLED === "true",
+  sourceIds: env.EVENT_AUTOMATION_SOURCES,
+  autoPublishSourceIds: env.EVENT_AUTOMATION_AUTO_PUBLISH_SOURCES,
+  intervalHours: env.EVENT_AUTOMATION_INTERVAL_HOURS,
+  days: env.EVENT_AUTOMATION_DAYS,
+  actorSubject: env.EVENT_AUTOMATION_ADMIN_SUBJECT,
+};
+const automationRepository = createAutomationRepository(prisma);
 const eventService = organizationService
   ? createEventService({
       repository: createEventRepository(prisma),
+      automation: {
+        settings: automationSettings,
+        repository: automationRepository,
+      },
       developmentPromotions:
         env.NODE_ENV === "development" && env.PROMOTIONS_DEV_MODE === "true",
       images: r2Storage
         ? createImageService(createImageRepository(prisma), r2Storage)
         : undefined,
+      webIngestion:
+        env.EVENT_INGESTION_URL && env.EVENT_INGESTION_TOKEN
+          ? createWebIngestion(
+              env.EVENT_INGESTION_URL,
+              env.EVENT_INGESTION_TOKEN,
+            )
+          : undefined,
+      enrichLocalImports: createLocalListingEnricher(
+        createPublicHtmlReader(env.EVENT_IMPORT_LOCAL_HOSTS),
+      ),
       discoverImports: env.TICKETMASTER_API_KEY
         ? createTicketmasterDiscovery(env.TICKETMASTER_API_KEY)
         : undefined,
@@ -124,6 +169,7 @@ const app = createApp({
   }),
   authService,
   organizerService,
+  claimService,
   organizationService,
   staffService,
   eventService,
@@ -131,6 +177,13 @@ const app = createApp({
   verifySession,
   authorizedParties: env.CLERK_AUTHORIZED_PARTIES,
 });
+const scheduler = eventService
+  ? createAutomationScheduler({
+      settings: automationSettings,
+      repository: automationRepository,
+      runSource: eventService.automateSource,
+    })
+  : undefined;
 const server = app.listen(env.PORT, env.HOST, () => {
   const browserHost =
     env.HOST === "0.0.0.0" || env.HOST === "::"
@@ -154,6 +207,10 @@ const server = app.listen(env.PORT, env.HOST, () => {
     console.log(
       "SMS: local test delivery enabled for the configured fictional number; real SMS disabled",
     );
+  scheduler?.start();
+  console.log(
+    `Scheduled event ingestion: ${automationSettings.enabled ? "enabled" : "disabled"}`,
+  );
   void databaseProbe().then((connected) => {
     if (connected) {
       console.log("PostgreSQL: connected");
@@ -168,6 +225,7 @@ let stopping = false;
 async function shutdown(exitCode: number) {
   if (stopping) return;
   stopping = true;
+  scheduler?.stop();
   const timeout = setTimeout(() => process.exit(1), 10000);
   timeout.unref();
   try {
@@ -175,6 +233,8 @@ async function shutdown(exitCode: number) {
       await new Promise<void>((resolve, reject) =>
         server.close((error) => (error ? reject(error) : resolve())),
       );
+    // Stop starting new runs and allow current work to finish within the existing shutdown deadline.
+    await scheduler?.pending();
     await prisma.$disconnect();
     process.exitCode = exitCode;
   } catch {

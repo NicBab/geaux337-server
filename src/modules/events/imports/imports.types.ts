@@ -2,6 +2,7 @@ import type { z } from "zod";
 import type {
   discoverySearchSchema,
   importCandidateSchema,
+  updateImportSchema,
 } from "./imports.schemas.js";
 
 export type ImportCandidate = z.infer<typeof importCandidateSchema>;
@@ -20,3 +21,6 @@ export type ImportSearch = (
   skipped: number;
   nextPage: number | null;
 }>;
+
+export type ImportUpdateInput = z.infer<typeof updateImportSchema>;
+export type ImportUpdateMode = ImportUpdateInput["mode"];

@@ -45,6 +45,17 @@ const event = z.object({
     )
     .optional(),
   promoter: named.optional(),
+  info: z.string().optional(),
+  images: z
+    .array(
+      z.object({
+        url: z.string(),
+        width: z.number().optional(),
+        height: z.number().optional(),
+        fallback: z.boolean().optional(),
+      }),
+    )
+    .optional(),
   priceRanges: z
     .array(
       z.object({
@@ -127,12 +138,34 @@ function normalize(
     Number.isFinite(lon) &&
     Math.abs(lat) <= 90 &&
     Math.abs(lon) <= 180;
+  const imageUrl =
+    (value.images ?? [])
+      .filter((image) => {
+        try {
+          const url = new URL(image.url);
+          return (
+            !image.fallback &&
+            url.protocol === "https:" &&
+            !url.username &&
+            !url.password
+          );
+        } catch {
+          return false;
+        }
+      })
+      .sort((a, b) => {
+        const score = (image: typeof a) =>
+          Math.min(image.width ?? 0, 1920) +
+          ((image.width ?? 0) > (image.height ?? Infinity) ? 3000 : 0);
+        return score(b) - score(a);
+      })[0]?.url ?? null;
   const candidate = importCandidateSchema.safeParse({
     source: "TICKETMASTER",
     externalId: value.id,
     sourceUrl: value.url,
     title: value.name,
     hostName: value.promoter?.name || null,
+    description: value.info?.trim().slice(0, 2000) ?? "",
     category: category(
       classification?.segment?.name,
       classification?.genre?.name,
@@ -146,6 +179,8 @@ function normalize(
     longitude: located ? lon : null,
     priceCents: prices.length ? Math.min(...prices) : null,
     ticketUrl: value.url,
+    imageUrl,
+    admissionMode: "EXTERNAL",
   });
   return candidate.success ? candidate.data : null;
 }

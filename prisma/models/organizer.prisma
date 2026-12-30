@@ -29,6 +29,7 @@ model OrganizerApplication {
   createdAt            DateTime        @default(now())
   updatedAt            DateTime        @updatedAt
   approvedOrganization Organization?
+  eventClaims          EventClaim[]
 
   @@index([status, createdAt])
 }

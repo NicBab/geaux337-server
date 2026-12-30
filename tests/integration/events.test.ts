@@ -2038,6 +2038,147 @@ test(
           assert.equal(adminCopy.body.event.organizationId, null);
         },
       );
+      await t.test(
+        "draft cleanup is admin-only, atomic, and protects published, organizer-owned and stale records",
+        async () => {
+          const path = "/admin/drafts/delete";
+          const create = async (title: string) => {
+            const response = await http("admin", "/admin", "POST", {
+              ...draft,
+              title,
+              hostName: "Geaux337",
+            });
+            assert.equal(response.status, 201);
+            return {
+              id: response.body.event.id as string,
+              version: response.body.event.version as number,
+            };
+          };
+          const firstDraft = await create("Obsolete first " + suffix);
+          const secondDraft = await create("Obsolete second " + suffix);
+          const payload = {
+            events: [firstDraft, secondDraft],
+            reason: "Duplicate older listings",
+            confirmed: true,
+          };
+          assert.equal((await http(null, path, "POST", payload)).status, 401);
+          for (const actor of ["owner", "neighbor", "staff"] as const)
+            assert.equal(
+              (await http(actor, path, "POST", payload)).status,
+              403,
+            );
+          assert.equal(
+            (
+              await http("admin", path, "POST", {
+                ...payload,
+                confirmed: false,
+              })
+            ).status,
+            400,
+          );
+          assert.equal(
+            (
+              await http("admin", path, "POST", {
+                ...payload,
+                events: [firstDraft, firstDraft],
+              })
+            ).status,
+            400,
+          );
+          assert.equal(
+            (
+              await http("admin", path, "POST", {
+                ...payload,
+                events: [firstDraft, { ...secondDraft, version: 99 }],
+              })
+            ).status,
+            409,
+          );
+          const ownerDraft = await http("owner", firstPath, "POST", {
+            ...draft,
+            title: "Protected owner draft " + suffix,
+          });
+          assert.equal(ownerDraft.status, 201);
+          assert.equal(
+            (
+              await http("admin", path, "POST", {
+                ...payload,
+                events: [
+                  firstDraft,
+                  {
+                    id: ownerDraft.body.event.id,
+                    version: ownerDraft.body.event.version,
+                  },
+                ],
+              })
+            ).status,
+            409,
+          );
+          const live = await http("admin", "/admin", "POST", {
+            ...published,
+            title: "Protected live event " + suffix,
+            hostName: "Geaux337",
+            requestedPromotionPlan: "STANDARD",
+          });
+          assert.equal(live.status, 201);
+          assert.equal(
+            (
+              await http("admin", path, "POST", {
+                ...payload,
+                events: [
+                  firstDraft,
+                  { id: live.body.event.id, version: live.body.event.version },
+                ],
+              })
+            ).status,
+            409,
+          );
+          assert.equal(
+            await prisma.event.count({
+              where: { id: { in: [firstDraft.id, secondDraft.id] } },
+            }),
+            2,
+          );
+          assert.equal(
+            (
+              await prisma.event.findUniqueOrThrow({
+                where: { id: firstDraft.id },
+              })
+            ).version,
+            firstDraft.version,
+          );
+          const result = await http("admin", path, "POST", payload);
+          assert.equal(result.status, 200, JSON.stringify(result.body));
+          assert.deepEqual(result.body.deletedIds, [
+            firstDraft.id,
+            secondDraft.id,
+          ]);
+          assert.equal(
+            await prisma.event.count({
+              where: { id: { in: [firstDraft.id, secondDraft.id] } },
+            }),
+            0,
+          );
+          assert.equal(
+            await prisma.eventStatusHistory.count({
+              where: { eventId: { in: [firstDraft.id, secondDraft.id] } },
+            }),
+            0,
+          );
+          assert.equal(
+            (await http("admin", "/admin/" + firstDraft.id)).status,
+            404,
+          );
+          assert.equal(
+            (await http("admin", "/admin/" + live.body.event.id)).status,
+            200,
+          );
+          assert.equal(
+            (await http("admin", path, "POST", payload)).status,
+            409,
+          );
+        },
+      );
     } finally {
       await new Promise<void>((resolve, reject) =>
         server.close((error) => (error ? reject(error) : resolve())),

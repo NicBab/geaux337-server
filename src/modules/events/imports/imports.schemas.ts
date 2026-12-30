@@ -46,9 +46,29 @@ export const importCandidateSchema = z
     ageInfo: optionalText(100),
     priceCents: z.number().int().min(0).max(10000000).nullable().default(null),
     ticketUrl: sourceUrl.nullable().default(null),
+    imageUrl: sourceUrl.nullable().default(null),
+    admissionMode: z
+      .enum(["NONE", "EXTERNAL", "AT_DOOR", "UNKNOWN"])
+      .nullable()
+      .default(null),
   })
   .strict()
   .superRefine((input, ctx) => {
+    if (
+      (input.admissionMode === "NONE" && input.priceCents !== 0) ||
+      (input.admissionMode === "EXTERNAL" && !input.ticketUrl) ||
+      (input.admissionMode &&
+        input.admissionMode !== "EXTERNAL" &&
+        input.ticketUrl) ||
+      ((input.admissionMode === "AT_DOOR" ||
+        input.admissionMode === "UNKNOWN") &&
+        input.priceCents === 0)
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["admissionMode"],
+        message: "Admission mode, price and ticket URL must agree",
+      });
     if (input.endsAt && input.endsAt <= input.startsAt)
       ctx.addIssue({
         code: "custom",
@@ -104,5 +124,38 @@ export const discoverySearchSchema = z
     radiusMiles: z.number().int().min(10).max(100).default(50),
     days: z.number().int().min(1).max(90).default(30),
     page: z.number().int().min(0).max(39).default(0),
+  })
+  .strict();
+
+export const publishImportsSchema = z
+  .object({
+    confirmed: z.literal(true),
+    events: z
+      .array(
+        z
+          .object({
+            id: z.uuid(),
+            version: z.number().int().min(0).max(2147483646),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(50),
+  })
+  .strict()
+  .refine(
+    (input) =>
+      new Set(input.events.map((event) => event.id)).size ===
+      input.events.length,
+    "Duplicate event IDs",
+  );
+
+export const updateImportSchema = z
+  .object({
+    id: z.uuid(),
+    version: z.number().int().min(0).max(2147483646),
+    candidate: importCandidateSchema,
+    mode: z.enum(["ENRICH", "REPLACE"]),
+    confirmed: z.literal(true),
   })
   .strict();

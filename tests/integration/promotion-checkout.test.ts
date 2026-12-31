@@ -10,6 +10,8 @@ import { createAuthRepository } from "../../src/modules/auth/auth.repository.js"
 import { createAuthService } from "../../src/modules/auth/auth.service.js";
 import { createOrganizationRepository } from "../../src/modules/organizations/organizations.repository.js";
 import { createOrganizationService } from "../../src/modules/organizations/organizations.service.js";
+import { createEventService } from "../../src/modules/events/events.service.js";
+import { createEventRepository } from "../../src/modules/events/events.repository.js";
 import { createCheckoutRepository } from "../../src/modules/events/promotions/checkout.repository.js";
 import { createCheckoutService } from "../../src/modules/events/promotions/checkout.service.js";
 import {
@@ -167,6 +169,14 @@ test(
       databaseProbe: async () => true,
       authService: auth,
       checkoutService,
+      eventService: createEventService({
+        auth,
+        organizations,
+        repository: createEventRepository(prisma),
+        adminSubjects: [],
+        clock: () => now,
+        stripeTestPromotions: true,
+      }),
       verifySession: async (token) =>
         ({
           "test.owner.sig": ownerSubject,
@@ -276,6 +286,13 @@ test(
         1,
       );
       assert.equal(grant.checkoutId, order.id);
+      const publicResponse = await fetch(base + "/events/" + row.id);
+      assert.equal(publicResponse.status, 200);
+      const publicBody = await publicResponse.json();
+      assert.equal(publicBody.event.promotion.placement, "category");
+      assert.equal(publicBody.event.promotion.startsAt, now.toISOString());
+      assert.equal(publicBody.event.id, row.id);
+
       assert.equal(grant.endsAt.toISOString(), "2027-01-01T12:00:00.000Z");
       assert.equal(activePromotion(row, grant, now, true), null);
       assert.equal(
@@ -299,6 +316,66 @@ test(
         "FULFILLED",
       );
 
+      // An active paid grant cannot be purchased twice. A revoked grant
+      // needs review before any new payable Stripe session can be created.
+      await assert.rejects(
+        checkoutService.start(ownerSubject, org, row.id, "CATEGORY_1D"),
+        { status: 409 },
+      );
+      await prisma.eventPromotion.update({
+        where: { id: grant.id },
+        data: {
+          revokedAt: now,
+          revokedByUserId: owner.id,
+          revocationReason: "Admin revoked",
+        },
+      });
+      await assert.rejects(
+        checkoutService.start(ownerSubject, org, row.id, "CATEGORY_1D"),
+        { status: 409 },
+      );
+      assert.equal(createCalls, 1);
+      assert.equal(
+        activePromotion(row, { ...grant, revokedAt: now }, now, false, true),
+        null,
+      );
+      assert.equal(
+        (await (await fetch(base + "/events/" + row.id)).json()).event
+          .promotion,
+        null,
+      );
+
+      // If checkout completes but the webhook is delayed, an authenticated
+      // status lookup retrieves the saved provider session and fulfills once.
+      const recovery = await fixture();
+      await checkoutService.start(
+        ownerSubject,
+        org,
+        recovery.id,
+        "CATEGORY_1D",
+      );
+      const recoveryOrder =
+        await prisma.eventPromotionCheckout.findFirstOrThrow({
+          where: { eventId: recovery.id },
+        });
+      assert.ok(recoveryOrder.stripeSessionId);
+      const recoverySession = sessions.get(recoveryOrder.stripeSessionId);
+      assert.ok(recoverySession);
+      recoverySession.status = "complete";
+      recoverySession.payment_status = "paid";
+      recoverySession.payment_intent = "pi_test_" + recoveryOrder.id;
+      const recovered = await fetch(base + path(recovery.id), {
+        headers: { Authorization: "Bearer test.owner.sig" },
+      });
+      assert.equal(recovered.status, 200);
+      const recoveredBody = await recovered.json();
+      assert.equal(recoveredBody.order.status, "FULFILLED");
+      assert.equal(recoveredBody.reconciled, true);
+      assert.equal((await webhook(recoverySession.id)).status, 200);
+      assert.equal(
+        await prisma.eventPromotion.count({ where: { eventId: recovery.id } }),
+        1,
+      );
       const cancelled = await fixture();
       assert.equal(
         (await post(cancelled.id, "test.owner.sig", { plan: "HOMEPAGE_1D" }))

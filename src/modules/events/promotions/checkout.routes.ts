@@ -13,6 +13,7 @@ export function createCheckoutRoutes(
   const controller = checkoutControllers(service);
   const session = requireClerkSession(verify);
   const limit = createPromotionCheckoutLimiter();
+  const statusLimit = createPromotionCheckoutLimiter();
   router.post(
     "/webhooks/stripe/promotions",
     raw({ type: "application/json", limit: "256kb", inflate: false }),
@@ -21,6 +22,7 @@ export function createCheckoutRoutes(
   router.get(
     "/events/organizations/:organizationId/:id/promotion-checkout",
     session,
+    statusLimit,
     controller.status,
   );
   router.post(

@@ -49,9 +49,17 @@ export function createCheckoutRepository(prisma: PrismaClient) {
       return atomic(async (tx) => {
         const event = await tx.event.findFirst({
           where: { ...ownerWhere(input), ...eligibleWhere(input.now) },
-          select: { id: true, endsAt: true },
+          select: {
+            id: true,
+            endsAt: true,
+            promotions: {
+              orderBy: { eventVersion: "desc" },
+              take: 1,
+              select: { revokedAt: true },
+            },
+          },
         });
-        if (!event) return null;
+        if (!event || event.promotions[0]?.revokedAt) return null;
         // Do not create a second payable session. After a provider expiry event, retry is allowed.
         const review = await tx.eventPromotionCheckout.findFirst({
           where: { eventId: event.id, status: "REVIEW_REQUIRED" },
@@ -148,7 +156,16 @@ export function createCheckoutRepository(prisma: PrismaClient) {
             }),
             ...eligibleWhere(now),
           },
-          select: { id: true, endsAt: true, version: true },
+          select: {
+            id: true,
+            endsAt: true,
+            version: true,
+            promotions: {
+              orderBy: { eventVersion: "desc" },
+              take: 1,
+              select: { revokedAt: true },
+            },
+          },
         });
         const end = event?.endsAt;
         const until = end
@@ -160,14 +177,19 @@ export function createCheckoutRepository(prisma: PrismaClient) {
           stripePaymentIntentId: paymentIntentId,
           paidAt: now,
         };
-        if (!event || !until || until <= now) {
+        if (
+          !event ||
+          event.promotions[0]?.revokedAt ||
+          !until ||
+          until <= now
+        ) {
           await tx.eventPromotionCheckout.update({
             where: { id: order.id },
             data: {
               ...data,
               status: "REVIEW_REQUIRED",
               reviewReason:
-                "Event or organizer no longer eligible, or another promotion is active",
+                "Event or organizer no longer eligible, promotion revoked, or another promotion is active",
             },
           });
           return;

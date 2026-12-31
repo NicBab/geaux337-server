@@ -46,7 +46,7 @@ export function createCheckoutService(options: {
       throw new CheckoutError(403, "Organizer ownership required");
     return { organizationId, eventId, userId: access.userId };
   }
-  async function reconcile(sessionId: string, expiryOnly = false) {
+  async function reconcile(sessionId: string) {
     const session = await stripe.retrieve(sessionId);
     const id = session.metadata?.promotionCheckoutId;
     if (!id) return; // Unrelated Stripe checkout.
@@ -65,7 +65,6 @@ export function createCheckoutService(options: {
     if (session.status === "expired" && session.payment_status === "unpaid") {
       await repository.expire(order, session.id);
     } else if (
-      !expiryOnly &&
       session.status === "complete" &&
       session.payment_status === "paid"
     ) {
@@ -102,10 +101,16 @@ export function createCheckoutService(options: {
         );
       if (
         previous?.order?.status === "PENDING" &&
-        previous.order.stripeSessionId &&
-        previous.order.expiresAt <= now
+        previous.order.stripeSessionId
       ) {
-        await reconcile(previous.order.stripeSessionId, true);
+        try {
+          await reconcile(previous.order.stripeSessionId);
+        } catch {
+          throw new CheckoutError(
+            503,
+            "Previous checkout verification unavailable. Retry later.",
+          );
+        }
       }
       const order = await repository.reserve({
         ...identity,
@@ -117,7 +122,7 @@ export function createCheckoutService(options: {
       if (!order)
         throw new CheckoutError(
           409,
-          "Event is not eligible or another promotion checkout is pending",
+          "Event is not eligible, a promotion was revoked or is active, or another checkout is pending",
         );
       if (order.expiresAt <= now)
         throw new CheckoutError(
@@ -150,7 +155,7 @@ export function createCheckoutService(options: {
       )
         throw new CheckoutError(409, "Unexpected Stripe checkout response");
       if (session.status !== "open" || !session.url) {
-        await reconcile(session.id, true);
+        await reconcile(session.id);
         throw new CheckoutError(
           409,
           "Checkout is no longer open. Refresh the event.",
@@ -168,9 +173,24 @@ export function createCheckoutService(options: {
       const identity = await scope(subject, organizationId, eventId);
       const result = await repository.latest(identity);
       if (!result) throw new CheckoutError(404, "Event not found");
-      const order = result.order;
+      let order = result.order;
+      let reconciled = false;
+      // A signed return URL alone is not proof of payment. Recover missed
+      // or delayed webhook deliveries by retrieving the saved session from Stripe.
+      if (order?.status === "PENDING" && order.stripeSessionId) {
+        try {
+          await reconcile(order.stripeSessionId);
+          const current = await repository.find(order.id);
+          reconciled = current?.status === "FULFILLED";
+          order = current ?? order;
+        } catch {
+          // A temporary provider outage must not make the order disappear
+          // or allow another charge. Keep the pending state for a later retry.
+        }
+      }
       return {
         enabled: true,
+        reconciled,
         sandbox: true,
         order: order
           ? {

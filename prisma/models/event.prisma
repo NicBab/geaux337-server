@@ -39,51 +39,52 @@ enum EventActorKind {
 }
 
 model Event {
-  id                     String               @id @default(uuid()) @db.Uuid
-  organizationId         String?              @db.Uuid
-  organization           Organization?        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  createdByUserId        String               @db.Uuid
-  createdBy              User                 @relation("EventAuthor", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  id                     String                   @id @default(uuid()) @db.Uuid
+  organizationId         String?                  @db.Uuid
+  organization           Organization?            @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  createdByUserId        String                   @db.Uuid
+  createdBy              User                     @relation("EventAuthor", fields: [createdByUserId], references: [id], onDelete: Restrict)
   hostName               String
   title                  String
-  description            String               @default("")
+  description            String                   @default("")
   category               String
-  categoryRecord         EventCategory        @relation(fields: [category], references: [id], onDelete: Restrict)
-  status                 EventStatus          @default(DRAFT)
+  categoryRecord         EventCategory            @relation(fields: [category], references: [id], onDelete: Restrict)
+  status                 EventStatus              @default(DRAFT)
   startsAt               DateTime?
   endsAt                 DateTime?
   archiveAt              DateTime?
-  venueName              String               @default("")
-  address                String               @default("")
+  venueName              String                   @default("")
+  address                String                   @default("")
   city                   String
-  ageInfo                String               @default("All ages")
+  ageInfo                String                   @default("All ages")
   imageUrl               String?
-  imageId                String?              @unique @db.Uuid
-  image                  EventImage?          @relation(fields: [imageId], references: [id], onDelete: Restrict)
+  imageId                String?                  @unique @db.Uuid
+  image                  EventImage?              @relation(fields: [imageId], references: [id], onDelete: Restrict)
   imageThumbnailUrl      String?
   imageDetailUrl         String?
   websiteUrl             String?
   latitude               Float?
   longitude              Float?
-  ticketMode             EventTicketMode      @default(NONE)
+  ticketMode             EventTicketMode          @default(NONE)
   ticketUrl              String?
-  priceCents             Int?                 @default(0)
+  priceCents             Int?                     @default(0)
   capacity               Int?
   maxPerOrder            Int?
-  requestedPromotionPlan EventPromotionPlan   @default(STANDARD)
-  importKey              String?              @unique
+  requestedPromotionPlan EventPromotionPlan       @default(STANDARD)
+  importKey              String?                  @unique
   importSource           String?
   importSourceUrl        String?
   importedAt             DateTime?
   importReviewedAt       DateTime?
   publishedAt            DateTime?
-  version                Int                  @default(0)
-  createdAt              DateTime             @default(now())
-  updatedAt              DateTime             @updatedAt
+  version                Int                      @default(0)
+  createdAt              DateTime                 @default(now())
+  updatedAt              DateTime                 @updatedAt
   statusHistory          EventStatusHistory[]
   savedBy                SavedEvent[]
   engagements            EventEngagement[]
   promotions             EventPromotion[]
+  promotionCheckouts     EventPromotionCheckout[]
   schedule               EventSchedule[]
   claims                 EventClaim[]
 
@@ -141,20 +142,22 @@ model EventEngagement {
 
 // Each grant is retained, including expired and revoked complimentary placements.
 model EventPromotion {
-  id               String             @id @default(uuid()) @db.Uuid
-  eventId          String             @db.Uuid
-  event            Event              @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  id               String                  @id @default(uuid()) @db.Uuid
+  eventId          String                  @db.Uuid
+  event            Event                   @relation(fields: [eventId], references: [id], onDelete: Restrict)
   plan             EventPromotionPlan
   eventVersion     Int
   startsAt         DateTime
   endsAt           DateTime
-  grantedByUserId  String             @db.Uuid
-  grantedBy        User               @relation("PromotionGrant", fields: [grantedByUserId], references: [id], onDelete: Restrict)
+  grantedByUserId  String                  @db.Uuid
+  grantedBy        User                    @relation("PromotionGrant", fields: [grantedByUserId], references: [id], onDelete: Restrict)
   grantReason      String
-  developmentOnly  Boolean            @default(false)
+  developmentOnly  Boolean                 @default(false)
+  checkoutId       String?                 @unique @db.Uuid
+  checkout         EventPromotionCheckout? @relation(fields: [checkoutId], references: [id], onDelete: Restrict)
   revokedAt        DateTime?
-  revokedByUserId  String?            @db.Uuid
-  revokedBy        User?              @relation("PromotionRevocation", fields: [revokedByUserId], references: [id], onDelete: Restrict)
+  revokedByUserId  String?                 @db.Uuid
+  revokedBy        User?                   @relation("PromotionRevocation", fields: [revokedByUserId], references: [id], onDelete: Restrict)
   revocationReason String?
 
   @@unique([eventId, eventVersion])
@@ -276,4 +279,38 @@ model EventClaimAudit {
   createdAt   DateTime         @default(now())
 
   @@index([claimId, createdAt])
+}
+
+enum PromotionCheckoutStatus {
+  PENDING
+  FULFILLED
+  EXPIRED
+  REVIEW_REQUIRED
+}
+
+model EventPromotionCheckout {
+  id                    String                  @id @default(uuid()) @db.Uuid
+  eventId               String                  @db.Uuid
+  event                 Event                   @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  organizationId        String                  @db.Uuid
+  organization          Organization            @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  buyerUserId           String                  @db.Uuid
+  buyer                 User                    @relation(fields: [buyerUserId], references: [id], onDelete: Restrict)
+  plan                  EventPromotionPlan
+  amountCents           Int
+  currency              String                  @default("usd")
+  livemode              Boolean                 @default(false)
+  status                PromotionCheckoutStatus @default(PENDING)
+  pendingEventId        String?                 @unique @db.Uuid
+  stripeSessionId       String?                 @unique
+  stripePaymentIntentId String?                 @unique
+  expiresAt             DateTime
+  paidAt                DateTime?
+  reviewReason          String?
+  promotion             EventPromotion?
+  createdAt             DateTime                @default(now())
+  updatedAt             DateTime                @updatedAt
+
+  @@index([eventId, createdAt])
+  @@index([organizationId, createdAt])
 }

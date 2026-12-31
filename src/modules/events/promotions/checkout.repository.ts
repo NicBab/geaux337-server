@@ -1,0 +1,202 @@
+import { Prisma, type PrismaClient } from "../../../generated/prisma/client.js";
+import type { CheckoutPlan } from "./checkout.schemas.js";
+import type { EventPromotionCheckout } from "../../../generated/prisma/client.js";
+
+type Scope = { organizationId: string; userId: string; eventId: string };
+type Reserve = Scope & {
+  plan: CheckoutPlan;
+  amountCents: number;
+  now: Date;
+  expiresAt: Date;
+};
+const ownerWhere = (scope: Scope) => ({
+  id: scope.eventId,
+  organizationId: scope.organizationId,
+  organization: {
+    application: { status: "ACTIVE" as const },
+    memberships: {
+      some: { userId: scope.userId, role: "OWNER" as const, revokedAt: null },
+    },
+  },
+});
+const eligibleWhere = (now: Date) => ({
+  status: "PUBLISHED" as const,
+  endsAt: { gt: now },
+  archiveAt: { gt: now },
+  promotions: { none: { revokedAt: null, endsAt: { gt: now } } },
+});
+export function createCheckoutRepository(prisma: PrismaClient) {
+  async function atomic<T>(
+    work: (tx: Prisma.TransactionClient) => Promise<T>,
+  ): Promise<T> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await prisma.$transaction(work, {
+          isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+        });
+      } catch (error) {
+        if (
+          !(error instanceof Prisma.PrismaClientKnownRequestError) ||
+          !["P2034", "P2002"].includes(error.code) ||
+          attempt >= 3
+        )
+          throw error;
+      }
+    }
+  }
+  return {
+    async reserve(input: Reserve) {
+      return atomic(async (tx) => {
+        const event = await tx.event.findFirst({
+          where: { ...ownerWhere(input), ...eligibleWhere(input.now) },
+          select: { id: true, endsAt: true },
+        });
+        if (!event) return null;
+        // Do not create a second payable session. After a provider expiry event, retry is allowed.
+        const review = await tx.eventPromotionCheckout.findFirst({
+          where: { eventId: event.id, status: "REVIEW_REQUIRED" },
+          select: { id: true },
+        });
+        if (review) return null;
+        const pending = await tx.eventPromotionCheckout.findUnique({
+          where: { pendingEventId: event.id },
+        });
+        if (pending) {
+          if (
+            pending.plan !== input.plan ||
+            pending.buyerUserId !== input.userId
+          )
+            return null;
+          return pending;
+        }
+        return tx.eventPromotionCheckout.create({
+          data: {
+            eventId: event.id,
+            organizationId: input.organizationId,
+            buyerUserId: input.userId,
+            plan: input.plan,
+            amountCents: input.amountCents,
+            pendingEventId: event.id,
+            expiresAt: input.expiresAt,
+          },
+        });
+      });
+    },
+    async attachSession(orderId: string, sessionId: string) {
+      return prisma.eventPromotionCheckout.updateMany({
+        where: {
+          id: orderId,
+          status: "PENDING",
+          OR: [{ stripeSessionId: null }, { stripeSessionId: sessionId }],
+        },
+        data: { stripeSessionId: sessionId },
+      });
+    },
+    find(id: string) {
+      return prisma.eventPromotionCheckout.findUnique({ where: { id } });
+    },
+    async latest(scope: Scope) {
+      const event = await prisma.event.findFirst({
+        where: ownerWhere(scope),
+        select: { id: true },
+      });
+      if (!event) return null;
+      return {
+        order: await prisma.eventPromotionCheckout.findFirst({
+          where: {
+            eventId: scope.eventId,
+            organizationId: scope.organizationId,
+          },
+          orderBy: { createdAt: "desc" },
+        }),
+      };
+    },
+    async expire(order: EventPromotionCheckout, sessionId: string) {
+      await prisma.eventPromotionCheckout.updateMany({
+        where: {
+          id: order.id,
+          status: "PENDING",
+          OR: [{ stripeSessionId: null }, { stripeSessionId: sessionId }],
+        },
+        data: {
+          status: "EXPIRED",
+          stripeSessionId: sessionId,
+          pendingEventId: null,
+        },
+      });
+    },
+    fulfill(
+      orderId: string,
+      sessionId: string,
+      paymentIntentId: string,
+      now: Date,
+      hours: number,
+    ) {
+      return atomic(async (tx) => {
+        const order = await tx.eventPromotionCheckout.findUnique({
+          where: { id: orderId },
+        });
+        if (!order || order.status !== "PENDING") return;
+        if (order.stripeSessionId && order.stripeSessionId !== sessionId)
+          throw new Error("Checkout identity mismatch");
+        const event = await tx.event.findFirst({
+          where: {
+            ...ownerWhere({
+              organizationId: order.organizationId,
+              userId: order.buyerUserId,
+              eventId: order.eventId,
+            }),
+            ...eligibleWhere(now),
+          },
+          select: { id: true, endsAt: true, version: true },
+        });
+        const end = event?.endsAt;
+        const until = end
+          ? new Date(Math.min(end.getTime(), now.getTime() + hours * 3600000))
+          : null;
+        const data = {
+          pendingEventId: null,
+          stripeSessionId: sessionId,
+          stripePaymentIntentId: paymentIntentId,
+          paidAt: now,
+        };
+        if (!event || !until || until <= now) {
+          await tx.eventPromotionCheckout.update({
+            where: { id: order.id },
+            data: {
+              ...data,
+              status: "REVIEW_REQUIRED",
+              reviewReason:
+                "Event or organizer no longer eligible, or another promotion is active",
+            },
+          });
+          return;
+        }
+        const changed = await tx.event.updateMany({
+          where: { id: event.id, version: event.version },
+          data: { version: { increment: 1 } },
+        });
+        if (!changed.count)
+          throw new Error("Event changed while fulfilling promotion");
+        await tx.eventPromotion.create({
+          data: {
+            eventId: event.id,
+            eventVersion: event.version + 1,
+            plan: order.plan,
+            startsAt: now,
+            endsAt: until,
+            grantedByUserId: order.buyerUserId,
+            grantReason: "Stripe sandbox payment",
+            developmentOnly: true,
+            checkoutId: order.id,
+          },
+        });
+        await tx.eventPromotionCheckout.update({
+          where: { id: order.id },
+          data: { ...data, status: "FULFILLED" },
+        });
+      });
+    },
+  };
+}
+export type CheckoutRepository = ReturnType<typeof createCheckoutRepository>;

@@ -65,9 +65,12 @@ export function activePromotion(
   promotion: PromotionWindow | undefined,
   now: Date,
   developmentPromotions = false,
+  stripeTestPromotions = false,
 ) {
   if (
-    (promotion?.developmentOnly && !developmentPromotions) ||
+    (promotion?.checkoutId
+      ? !stripeTestPromotions
+      : promotion?.developmentOnly && !developmentPromotions) ||
     !event.endsAt ||
     !isPromotionEligible(event, now) ||
     !isOpenPromotion(promotion, now) ||
@@ -91,6 +94,7 @@ export function managementPromotion(
   eligible: boolean,
   now: Date,
   developmentPromotions = false,
+  stripeTestPromotions = false,
 ) {
   if (!promotion) return null;
   const status = promotion.revokedAt
@@ -99,7 +103,9 @@ export function managementPromotion(
       ? "EXPIRED"
       : !eligible ||
           promotion.startsAt > now ||
-          (promotion.developmentOnly && !developmentPromotions)
+          (promotion.checkoutId
+            ? !stripeTestPromotions
+            : promotion.developmentOnly && !developmentPromotions)
         ? "INACTIVE"
         : "ACTIVE";
   return {
@@ -107,8 +113,10 @@ export function managementPromotion(
     startsAt: promotion.startsAt,
     endsAt: promotion.endsAt,
     status,
-    source: promotion.developmentOnly
-      ? ("DEVELOPMENT" as const)
-      : ("COMPLIMENTARY" as const),
+    source: promotion.checkoutId
+      ? ("STRIPE_TEST" as const)
+      : promotion.developmentOnly
+        ? ("DEVELOPMENT" as const)
+        : ("COMPLIMENTARY" as const),
   };
 }

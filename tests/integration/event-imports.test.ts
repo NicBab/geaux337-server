@@ -549,10 +549,31 @@ test(
         { id, version: 0 },
       ]);
       assert.equal(missing.results[0]?.status, "FAILED");
-      const input = {
+      const schedule = [
+        {
+          startsAt: "2027-01-02T14:00:00-06:00",
+          endsAt: "2027-01-02T16:00:00-06:00",
+        },
+        {
+          startsAt: "2027-01-02T19:00:00-06:00",
+          endsAt: "2027-01-02T21:00:00-06:00",
+        },
+      ];
+      const edit = await http("/admin/" + id, "PATCH", {
         ...importDraftContent(row),
         hostName: row.hostName,
         version: 0,
+        intent: "DRAFT",
+        schedule,
+      });
+      assert.equal(edit.status, 200, JSON.stringify(edit.body));
+      assert.equal(edit.body.event.id, id);
+      assert.equal(edit.body.event.schedule.length, 2);
+      const input = {
+        ...importDraftContent(row),
+        schedule,
+        hostName: row.hostName,
+        version: edit.body.event.version,
         intent: "PUBLISH",
       };
       assert.equal((await http("/admin/" + id, "PATCH", input)).status, 409);
@@ -565,6 +586,7 @@ test(
       const publicDetail = await http("/" + id, "GET", undefined, null);
       assert.equal(publicDetail.status, 200);
       assert.equal(publicDetail.body.event.websiteUrl, row.sourceUrl);
+      assert.equal(publicDetail.body.event.schedule.length, 2);
       assert.equal(publicDetail.body.event.importSourceUrl, undefined);
       assert.equal(publicDetail.body.event.importReviewedAt, undefined);
       const feed = await http(

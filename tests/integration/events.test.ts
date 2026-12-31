@@ -1847,6 +1847,131 @@ test(
         },
       );
       await t.test(
+        "same-day showtimes and mixed schedules preserve identity and exact intervals",
+        async () => {
+          now = new Date("2026-12-22T16:00:00Z");
+          const title = "Same-day showtimes " + suffix;
+          const schedule = [
+            {
+              startsAt: "2026-12-22T18:00:00Z",
+              endsAt: "2026-12-22T19:00:00Z",
+            },
+            {
+              startsAt: "2026-12-22T23:00:00Z",
+              endsAt: "2026-12-23T01:00:00Z",
+            },
+          ];
+          const input = { ...published, title, schedule };
+          const created = await http("owner", firstPath, "POST", input);
+          assert.equal(created.status, 201, JSON.stringify(created.body));
+          const id = created.body.event.id;
+          assert.equal(created.body.event.schedule.length, 2);
+          assert.equal(created.body.event.startsAt, "2026-12-22T18:00:00.000Z");
+          assert.equal(created.body.event.endsAt, "2026-12-23T01:00:00.000Z");
+          assert.equal(
+            created.body.event.archiveAt,
+            "2026-12-23T09:00:00.000Z",
+          );
+          const query = "?search=" + encodeURIComponent(title);
+          assert.equal(
+            (
+              await http(
+                null,
+                query + "&from=2026-12-22T20:00:00Z&to=2026-12-22T22:00:00Z",
+              )
+            ).body.total,
+            0,
+          );
+          assert.equal(
+            (
+              await http(
+                null,
+                query + "&from=2026-12-22T23:00:00Z&to=2026-12-23T00:00:00Z",
+              )
+            ).body.total,
+            1,
+          );
+          now = new Date("2026-12-22T20:00:00Z");
+          assert.equal(
+            (await http(null, "/" + id)).body.event.status,
+            "PUBLISHED",
+          );
+          now = new Date("2026-12-22T16:00:00Z");
+          for (const invalid of [
+            [schedule[0], schedule[0]],
+            [schedule[1], schedule[0]],
+            [
+              schedule[0],
+              {
+                startsAt: "2026-12-22T18:30:00Z",
+                endsAt: "2026-12-22T20:00:00Z",
+              },
+            ],
+            [
+              schedule[0],
+              {
+                startsAt: "2026-12-24T18:00:00Z",
+                endsAt: "2026-12-24T20:00:00Z",
+              },
+            ],
+          ]) {
+            assert.equal(
+              (
+                await http("owner", firstPath, "POST", {
+                  ...input,
+                  schedule: invalid,
+                })
+              ).status,
+              400,
+            );
+          }
+          const mixed = [
+            ...schedule,
+            {
+              startsAt: "2026-12-23T18:00:00Z",
+              endsAt: "2026-12-23T20:00:00Z",
+            },
+          ];
+          const updated = await http("owner", firstPath + "/" + id, "PATCH", {
+            ...input,
+            schedule: mixed,
+            version: created.body.event.version,
+          });
+          assert.equal(updated.status, 200, JSON.stringify(updated.body));
+          assert.equal(updated.body.event.id, id);
+          assert.equal(updated.body.event.schedule.length, 3);
+          const manual = await http("admin", "/admin", "POST", {
+            ...input,
+            title: "Admin showtimes " + suffix,
+            hostName: "Geaux337",
+          });
+          assert.equal(manual.status, 201, JSON.stringify(manual.body));
+          const edited = await http(
+            "admin",
+            "/admin/" + manual.body.event.id,
+            "PATCH",
+            {
+              ...input,
+              title: "Admin showtimes " + suffix,
+              schedule: mixed,
+              hostName: "Geaux337",
+              version: manual.body.event.version,
+            },
+          );
+          assert.equal(edited.status, 200, JSON.stringify(edited.body));
+          assert.equal(edited.body.event.id, manual.body.event.id);
+          assert.equal(edited.body.event.schedule.length, 3);
+          now = new Date("2026-12-23T21:00:00Z");
+          assert.equal(
+            (await http(null, "/" + id)).body.event.status,
+            "PASSED",
+          );
+          now = new Date("2026-12-24T09:00:00Z");
+          assert.equal((await http(null, "/" + id)).status, 404);
+          now = new Date("2026-12-22T16:00:00Z");
+        },
+      );
+      await t.test(
         "admin-managed categories are persisted, public, usable by both publishers and protected",
         async () => {
           now = new Date("2026-12-22T16:00:00Z");

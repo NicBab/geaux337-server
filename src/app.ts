@@ -1,3 +1,5 @@
+import { createCheckoutRoutes } from "./modules/events/promotions/checkout.routes.js";
+import type { CheckoutService } from "./modules/events/promotions/checkout.service.js";
 import { createClaimRoutes } from "./modules/events/claims/claims.routes.js";
 import type { ClaimService } from "./modules/events/claims/claims.service.js";
 import { createContactRoutes } from "./modules/contact/contact.routes.js";
@@ -31,6 +33,7 @@ export function createApp(options: {
   staffService?: StaffService;
   clientService?: ClientService;
   eventService?: EventService;
+  checkoutService?: CheckoutService;
   claimService?: ClaimService;
   contactService?: ContactService;
   authorizedParties: string[];
@@ -75,6 +78,10 @@ export function createApp(options: {
       "/api/v1/event-claims",
       createClaimRoutes(options.claimService, options.verifySession),
     );
+  app.use(
+    "/api/v1",
+    createCheckoutRoutes(options.checkoutService, options.verifySession),
+  );
   if (options.eventService)
     app.use(
       "/api/v1/events",

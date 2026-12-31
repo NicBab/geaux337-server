@@ -178,11 +178,11 @@ function normalize(input: EventInput, now: Date): EventContent {
         endDay - startDay > 86400000 ||
         (previous &&
           (slot.startsAt < previous.endsAt ||
-            startDay - civilDay(previous.startsAt) !== 86400000))
+            ![0, 86400000].includes(startDay - civilDay(previous.startsAt))))
       )
         throw new EventError(
           400,
-          "Schedule days must be consecutive, ordered and non-overlapping, with valid start and end times",
+          "Schedule times must be ordered and non-overlapping, on the same or consecutive Central days, with valid start and end times",
         );
     }
     content.startsAt = schedule[0]!.startsAt;
@@ -288,6 +288,7 @@ function publicView(
   event: PublicRow,
   now: Date,
   developmentPromotions: boolean,
+  stripeTestPromotions = false,
 ) {
   const {
     promotions,
@@ -312,6 +313,7 @@ function publicView(
       promotions[0],
       now,
       developmentPromotions,
+      stripeTestPromotions,
     ),
   };
 }
@@ -320,6 +322,7 @@ function managementView(
   now: Date,
   metrics: EventMetricCounts | null,
   developmentPromotions: boolean,
+  stripeTestPromotions = false,
 ) {
   const { statusHistory, organization, promotions, categoryRecord, ...record } =
     event;
@@ -339,6 +342,7 @@ function managementView(
       eligible,
       now,
       developmentPromotions,
+      stripeTestPromotions,
     ),
     status: displayStatus(event, now),
     storedStatus: event.status,
@@ -352,9 +356,16 @@ function detailView(
   now: Date,
   metrics: EventMetricCounts | null,
   developmentPromotions: boolean,
+  stripeTestPromotions = false,
 ) {
   return {
-    ...managementView(event, now, metrics, developmentPromotions),
+    ...managementView(
+      event,
+      now,
+      metrics,
+      developmentPromotions,
+      stripeTestPromotions,
+    ),
     statusHistory: event.statusHistory,
   };
 }
@@ -375,6 +386,7 @@ export function createEventService(options: {
   enrichLocalImports?: (rows: ImportCandidate[]) => Promise<ImportCandidate[]>;
   images?: ImageService;
   developmentPromotions?: boolean;
+  stripeTestPromotions?: boolean;
   automation?: {
     settings: AutomationSettings;
     repository: AutomationRepository;
@@ -382,6 +394,7 @@ export function createEventService(options: {
 }) {
   const { repository, organizations, auth, adminSubjects } = options;
   const developmentPromotions = options.developmentPromotions === true;
+  const stripeTestPromotions = options.stripeTestPromotions === true;
   const clock = options.clock ?? (() => new Date());
 
   const zeroMetrics = { views: 0, saves: 0, ticketClicks: 0 };
@@ -402,6 +415,7 @@ export function createEventService(options: {
         now,
         counts ? (counts.get(row.id) ?? zeroMetrics) : null,
         developmentPromotions,
+        stripeTestPromotions,
       ),
     );
   }
@@ -416,6 +430,7 @@ export function createEventService(options: {
       now,
       counts ? (counts.get(row.id) ?? zeroMetrics) : null,
       developmentPromotions,
+      stripeTestPromotions,
     );
   }
   function dayKey(now: Date) {
@@ -1771,7 +1786,7 @@ export function createEventService(options: {
       return {
         ...result,
         events: result.events.map((event) =>
-          publicView(event, now, developmentPromotions),
+          publicView(event, now, developmentPromotions, stripeTestPromotions),
         ),
       };
     },
@@ -1779,7 +1794,14 @@ export function createEventService(options: {
       const now = clock();
       const event = await repository.publicFind(id, now);
       if (!event) throw new EventError(404, "Event not found");
-      return { event: publicView(event, now, developmentPromotions) };
+      return {
+        event: publicView(
+          event,
+          now,
+          developmentPromotions,
+          stripeTestPromotions,
+        ),
+      };
     },
     async savedList(subject: string) {
       const user = await auth.ensureIdentity(subject);
@@ -1787,7 +1809,7 @@ export function createEventService(options: {
       const events = await repository.savedList(user.id, now);
       return {
         events: events.map((event) =>
-          publicView(event, now, developmentPromotions),
+          publicView(event, now, developmentPromotions, stripeTestPromotions),
         ),
       };
     },
@@ -1797,7 +1819,14 @@ export function createEventService(options: {
       const result = await repository.save(user.id, id, now);
       if ("error" in result) reject(result.error);
       if (!result.event) throw new EventError(404, "Event not found");
-      return { event: publicView(result.event, now, developmentPromotions) };
+      return {
+        event: publicView(
+          result.event,
+          now,
+          developmentPromotions,
+          stripeTestPromotions,
+        ),
+      };
     },
     async unsave(subject: string, id: string) {
       const user = await auth.ensureIdentity(subject);
@@ -1817,7 +1846,7 @@ export function createEventService(options: {
         return {
           ...result,
           events: result.events.map((event) =>
-            publicView(event, now, developmentPromotions),
+            publicView(event, now, developmentPromotions, stripeTestPromotions),
           ),
         };
       }
@@ -1837,7 +1866,14 @@ export function createEventService(options: {
       if (scope.kind === "STAFF") {
         const event = await repository.staffFind(scope, id, now);
         if (!event) throw new EventError(404, "Event not found");
-        return { event: publicView(event, now, developmentPromotions) };
+        return {
+          event: publicView(
+            event,
+            now,
+            developmentPromotions,
+            stripeTestPromotions,
+          ),
+        };
       }
       return { event: await managedDetail(scope, await find(scope, id), now) };
     },

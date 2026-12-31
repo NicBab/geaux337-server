@@ -12,6 +12,7 @@ model User {
   savedEvents                     SavedEvent[]
   uploadedEventImages             EventImage[]
   authoredEvents                  Event[]                  @relation("EventAuthor")
+  promotionCheckouts              EventPromotionCheckout[]
   promotionGrants                 EventPromotion[]         @relation("PromotionGrant")
   promotionRevocations            EventPromotion[]         @relation("PromotionRevocation")
   eventStatusDecisions            EventStatusHistory[]     @relation("EventStatusActor")

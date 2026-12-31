@@ -14,6 +14,7 @@ model Organization {
   memberships         OrganizationMembership[]
   invitations         OrganizationInvitation[]
   events              Event[]
+  promotionCheckouts  EventPromotionCheckout[]
   eventImages         EventImage[]
   verifiedEventVenues VerifiedEventVenue[]
 }

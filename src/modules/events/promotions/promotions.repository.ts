@@ -11,6 +11,7 @@ export const promotionSelection = {
     endsAt: true,
     revokedAt: true,
     developmentOnly: true,
+    checkoutId: true,
   },
 } as const satisfies Prisma.Event$promotionsArgs;
 

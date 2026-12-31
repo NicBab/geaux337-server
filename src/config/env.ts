@@ -42,6 +42,10 @@ const schema = z
     NODE_ENV: z
       .enum(["development", "test", "production"])
       .default("development"),
+    STRIPE_PROMOTIONS_ENABLED: z.enum(["true", "false"]).default("false"),
+    STRIPE_SECRET_KEY: z.string().trim().min(1).optional(),
+    STRIPE_WEBHOOK_SECRET: z.string().trim().min(1).optional(),
+    STRIPE_ORGANIZER_URL: origin.default("http://localhost:3002"),
     PROMOTIONS_DEV_MODE: z.enum(["true", "false"]).default("false"),
     HOST: z.string().min(1).default("127.0.0.1"),
     PORT: z.coerce.number().int().min(1).max(65535).default(5001),
@@ -160,6 +164,25 @@ const schema = z
       .pipe(z.array(origin).min(1)),
   })
   .superRefine((config, ctx) => {
+    if (
+      config.STRIPE_PROMOTIONS_ENABLED === "true" &&
+      (config.NODE_ENV !== "development" ||
+        !["127.0.0.1", "::1"].includes(config.HOST) ||
+        !config.STRIPE_SECRET_KEY?.startsWith("sk_test_") ||
+        !config.STRIPE_WEBHOOK_SECRET?.startsWith("whsec_") ||
+        config.PROMOTIONS_DEV_MODE === "true" ||
+        !["http://localhost:3002", "http://127.0.0.1:3002"].includes(
+          config.STRIPE_ORGANIZER_URL,
+        ))
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["STRIPE_PROMOTIONS_ENABLED"],
+        message:
+          "Sandbox checkout requires local development, test keys, webhook secret, local organizer URL, and complimentary dev mode off",
+      });
+    }
+
     if (
       config.EVENT_AUTOMATION_ENABLED === "true" &&
       (!config.EVENT_INGESTION_URL ||

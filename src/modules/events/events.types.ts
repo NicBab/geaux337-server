@@ -65,6 +65,7 @@ export type PromotionWindow = {
   endsAt: Date;
   revokedAt: Date | null;
   developmentOnly: boolean;
+  checkoutId?: string | null;
 };
 export type PromotionChange =
   | {

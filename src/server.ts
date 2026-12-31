@@ -1,3 +1,6 @@
+import { createStripeCheckout } from "./platform/stripe.js";
+import { createCheckoutRepository } from "./modules/events/promotions/checkout.repository.js";
+import { createCheckoutService } from "./modules/events/promotions/checkout.service.js";
 import { createClaimRepository } from "./modules/events/claims/claims.repository.js";
 import {
   createClaimService,
@@ -104,6 +107,21 @@ const automationSettings: AutomationSettings = {
   actorSubject: env.EVENT_AUTOMATION_ADMIN_SUBJECT,
 };
 const automationRepository = createAutomationRepository(prisma);
+const checkoutService =
+  organizationService &&
+  env.STRIPE_PROMOTIONS_ENABLED === "true" &&
+  env.STRIPE_SECRET_KEY &&
+  env.STRIPE_WEBHOOK_SECRET
+    ? createCheckoutService({
+        repository: createCheckoutRepository(prisma),
+        organizations: organizationService,
+        stripe: createStripeCheckout(
+          env.STRIPE_SECRET_KEY,
+          env.STRIPE_WEBHOOK_SECRET,
+          env.STRIPE_ORGANIZER_URL,
+        ),
+      })
+    : undefined;
 const eventService = organizationService
   ? createEventService({
       repository: createEventRepository(prisma),
@@ -111,6 +129,7 @@ const eventService = organizationService
         settings: automationSettings,
         repository: automationRepository,
       },
+      stripeTestPromotions: !!checkoutService,
       developmentPromotions:
         env.NODE_ENV === "development" && env.PROMOTIONS_DEV_MODE === "true",
       images: r2Storage
@@ -173,6 +192,7 @@ const app = createApp({
   organizationService,
   staffService,
   eventService,
+  checkoutService,
   clientService,
   verifySession,
   authorizedParties: env.CLERK_AUTHORIZED_PARTIES,
@@ -207,6 +227,9 @@ const server = app.listen(env.PORT, env.HOST, () => {
     console.log(
       "SMS: local test delivery enabled for the configured fictional number; real SMS disabled",
     );
+  console.log(
+    `Stripe sandbox promotions: ${checkoutService ? "enabled" : "disabled"}`,
+  );
   scheduler?.start();
   console.log(
     `Scheduled event ingestion: ${automationSettings.enabled ? "enabled" : "disabled"}`,

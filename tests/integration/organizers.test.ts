@@ -293,7 +293,10 @@ test(
         null,
       );
       assert.equal(emails, 2);
-      const rejected = await http("rejected", "apply", application);
+      const rejected = await http("rejected", "apply", {
+        ...application,
+        organization: "ZZ Test studio",
+      });
       assert.equal(
         (
           await http(
@@ -325,6 +328,28 @@ test(
       );
       assert.ok(filtered.body.active >= 1);
       assert.equal((await http("admin", "admin?page=0")).status, 400);
+      for (const direction of ["asc", "desc"]) {
+        const sorted = await http(
+          "admin",
+          "admin?search=Test%20studio&sort=organization&direction=" + direction,
+        );
+        assert.equal(sorted.status, 200);
+        const relevant = sorted.body.applications.filter(
+          (row: { id: string }) =>
+            [id, rejected.body.application.id].includes(row.id),
+        );
+        assert.deepEqual(
+          relevant.map((row: { id: string }) => row.id),
+          direction === "asc"
+            ? [id, rejected.body.application.id]
+            : [rejected.body.application.id, id],
+        );
+      }
+      assert.equal((await http("admin", "admin?sort=invalid")).status, 400);
+      assert.equal(
+        (await http("admin", "admin?direction=invalid")).status,
+        400,
+      );
       const adminList = await http("admin", "admin");
       assert.equal(adminList.status, 200);
       assert.equal(

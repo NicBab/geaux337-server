@@ -1,3 +1,5 @@
+import type { z } from "zod";
+import type { clientListSchema } from "./clients.schemas.js";
 import type { ClerkClient, User } from "@clerk/backend";
 import { isClerkAPIResponseError } from "@clerk/backend/errors";
 import type { ClientAccount, ClientDirectoryPage } from "./clients.types.js";
@@ -42,7 +44,7 @@ export function toClientAccount(user: User): ClientAccount {
 }
 
 export interface ClientRepository {
-  list(input: { page: number; search: string }): Promise<ClientDirectoryPage>;
+  list(input: z.infer<typeof clientListSchema>): Promise<ClientDirectoryPage>;
   find(id: string): Promise<ClientAccount | null>;
 }
 
@@ -50,11 +52,13 @@ export function createClientRepository(
   clerk: Pick<ClerkClient, "users">,
 ): ClientRepository {
   return {
-    async list({ page, search }) {
+    async list({ page, search, sort, direction }) {
       const response = await clerk.users.getUserList({
         limit: pageSize,
         offset: (page - 1) * pageSize,
-        orderBy: "-created_at",
+        orderBy: sort
+          ? `${direction === "desc" ? "-" : "+"}${sort}`
+          : "-created_at",
         ...(search ? { query: search } : {}),
       });
       return {

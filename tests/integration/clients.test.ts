@@ -75,6 +75,8 @@ test("live client directory enforces the admin allowlist before any provider rea
     for (const suffix of [
       "?page=-1",
       "?page=foo",
+      "?sort=invalid",
+      "?direction=invalid",
       "/bad-id",
       "?search=" + "a".repeat(201),
     ]) {
@@ -200,6 +202,15 @@ test("Clerk SDK directory maps phone-only registration without exposing metadata
     });
     assert.equal(expectedQuery?.get("query"), "registered");
     assert.equal(expectedQuery?.get("limit"), "50");
+    assert.equal(expectedQuery?.get("order_by"), "-created_at");
+    await repository.list({
+      page: 2,
+      search: "registered",
+      sort: "first_name",
+      direction: "asc",
+    });
+    assert.equal(expectedQuery?.get("order_by"), "+first_name");
+    assert.equal(expectedQuery?.get("offset"), "50");
     assert.deepEqual(await repository.find(client.id), client);
     assert.equal(await repository.find("user_missing"), null);
   } finally {

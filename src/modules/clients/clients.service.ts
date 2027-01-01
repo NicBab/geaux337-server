@@ -1,3 +1,5 @@
+import type { z } from "zod";
+import type { clientListSchema } from "./clients.schemas.js";
 import type { ClientRepository } from "./clients.repository.js";
 
 export class ClientDirectoryError extends Error {
@@ -21,7 +23,7 @@ export function createClientService(
       );
   }
   return {
-    async list(subject: string, input: { page: number; search: string }) {
+    async list(subject: string, input: z.infer<typeof clientListSchema>) {
       requireAdmin(subject);
       try {
         return await repository.list(input);

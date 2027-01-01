@@ -21,6 +21,10 @@ export const applicationIdSchema = z.uuid();
 export const listSchema = z.object({
   page: z.coerce.number().int().min(1).max(100000).default(1),
   search: z.string().trim().max(200).default(""),
+  sort: z
+    .enum(["organization", "contactEmail", "eventFocus", "createdAt", "status"])
+    .optional(),
+  direction: z.enum(["asc", "desc"]).optional(),
   status: z
     .enum(["all", "PENDING", "APPROVED", "ACTIVE", "REJECTED"])
     .default("all"),

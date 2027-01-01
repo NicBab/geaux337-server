@@ -53,7 +53,9 @@ export function createOrganizerRepository(prisma: PrismaClient) {
         prisma.organizerApplication.findMany({
           where,
           select: publicFields,
-          orderBy: [{ status: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+          orderBy: input.sort
+            ? [{ [input.sort]: input.direction ?? "asc" }, { id: "asc" }]
+            : [{ status: "asc" }, { createdAt: "asc" }, { id: "asc" }],
           skip: (input.page - 1) * 50,
           take: 50,
         }),

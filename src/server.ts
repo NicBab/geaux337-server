@@ -1,3 +1,11 @@
+import { createAuditRepository } from "./modules/audit/audit.repository.js";
+import { createAuditService } from "./modules/audit/audit.service.js";
+import { createPaymentRepository } from "./modules/payments/payments.repository.js";
+import {
+  createPaymentService,
+  type PaymentService,
+} from "./modules/payments/payments.service.js";
+import { createStripePayments } from "./platform/stripe-payments.js";
 import { createStripeCheckout } from "./platform/stripe.js";
 import { createCheckoutRepository } from "./modules/events/promotions/checkout.repository.js";
 import { createCheckoutService } from "./modules/events/promotions/checkout.service.js";
@@ -107,6 +115,10 @@ const automationSettings: AutomationSettings = {
   actorSubject: env.EVENT_AUTOMATION_ADMIN_SUBJECT,
 };
 const automationRepository = createAutomationRepository(prisma);
+const auditService = createAuditService(
+  createAuditRepository(prisma),
+  env.PLATFORM_ADMIN_CLERK_USER_IDS,
+);
 const checkoutService =
   organizationService &&
   env.STRIPE_PROMOTIONS_ENABLED === "true" &&
@@ -114,6 +126,9 @@ const checkoutService =
   env.STRIPE_WEBHOOK_SECRET
     ? createCheckoutService({
         repository: createCheckoutRepository(prisma),
+        onPaymentChanged: async (intent) => {
+          await paymentService?.byIntent(intent);
+        },
         organizations: organizationService,
         stripe: createStripeCheckout(
           env.STRIPE_SECRET_KEY,
@@ -122,6 +137,19 @@ const checkoutService =
         ),
       })
     : undefined;
+const paymentService: PaymentService | undefined = organizationService
+  ? createPaymentService({
+      repository: createPaymentRepository(prisma),
+      organizations: organizationService,
+      admins: env.PLATFORM_ADMIN_CLERK_USER_IDS,
+      audit: auditService,
+      checkout: checkoutService,
+      stripe:
+        checkoutService && env.STRIPE_SECRET_KEY
+          ? createStripePayments(env.STRIPE_SECRET_KEY)
+          : undefined,
+    })
+  : undefined;
 const eventService = organizationService
   ? createEventService({
       repository: createEventRepository(prisma),
@@ -179,6 +207,8 @@ const clientService =
 const databaseProbe = createDatabaseProbe(prisma);
 const app = createApp({
   databaseProbe,
+  auditService,
+  paymentService,
   contactService: createContactService({
     notifications: createNotifications(),
     contactTo: env.EMAIL_CONTACT_TO,

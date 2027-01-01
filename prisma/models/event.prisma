@@ -307,6 +307,18 @@ model EventPromotionCheckout {
   expiresAt             DateTime
   paidAt                DateTime?
   reviewReason          String?
+  feeCents              Int?
+  refundedCents         Int                     @default(0)
+  pendingRefundCents    Int                     @default(0)
+  disputed              Boolean                 @default(false)
+  reconciledAt          DateTime?
+  receiptUrl            String?
+  refundRequestedAt     DateTime?
+  refundRequestedBy     String?
+  refundReason          String?
+  refundAmountCents     Int?
+  stripeRefundId        String?                 @unique
+  refundStatus          String?
   promotion             EventPromotion?
   createdAt             DateTime                @default(now())
   updatedAt             DateTime                @updatedAt

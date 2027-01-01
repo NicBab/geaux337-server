@@ -22,7 +22,11 @@ export type StripeSession = Pick<
   | "payment_status"
   | "payment_intent"
 >;
-export type StripeNotification = { livemode: boolean; sessionId?: string };
+export type StripeNotification = {
+  livemode: boolean;
+  sessionId?: string;
+  paymentIntentId?: string;
+};
 export interface StripeCheckout {
   create(input: StripeCheckoutInput): Promise<StripeSession>;
   retrieve(id: string): Promise<StripeSession>;
@@ -69,7 +73,20 @@ export function createStripeCheckout(
         signature,
         webhookSecret,
       );
+      const obj = event.data.object;
+      const paymentIntent =
+        "payment_intent" in obj ? obj.payment_intent : undefined;
+      const paymentEvent =
+        event.type === "charge.refunded" ||
+        event.type === "charge.updated" ||
+        event.type.startsWith("refund.") ||
+        event.type.startsWith("charge.dispute.");
       return {
+        paymentIntentId: paymentEvent
+          ? typeof paymentIntent === "string"
+            ? paymentIntent
+            : paymentIntent?.id
+          : undefined,
         livemode: event.livemode,
         sessionId:
           event.type === "checkout.session.completed" ||

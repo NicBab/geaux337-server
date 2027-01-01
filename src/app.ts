@@ -1,3 +1,8 @@
+import { createPaymentRoutes } from "./modules/payments/payments.routes.js";
+import type { PaymentService } from "./modules/payments/payments.service.js";
+import { createAuditRoutes } from "./modules/audit/audit.routes.js";
+import type { AuditService } from "./modules/audit/audit.service.js";
+import { auditActivity } from "./middleware/audit-activity.js";
 import { createCheckoutRoutes } from "./modules/events/promotions/checkout.routes.js";
 import type { CheckoutService } from "./modules/events/promotions/checkout.service.js";
 import { createClaimRoutes } from "./modules/events/claims/claims.routes.js";
@@ -26,6 +31,8 @@ import type { AuthService } from "./modules/auth/auth.service.js";
 
 export function createApp(options: {
   databaseProbe: DatabaseProbe;
+  auditService?: AuditService;
+  paymentService?: PaymentService;
   authService: AuthService;
   verifySession?: SessionVerifier;
   organizerService?: OrganizerService;
@@ -49,6 +56,18 @@ export function createApp(options: {
       credentials: false,
     }),
   );
+  if (options.auditService) {
+    app.use(auditActivity(options.auditService));
+    app.use(
+      "/api/v1/audit",
+      createAuditRoutes(options.auditService, options.verifySession),
+    );
+  }
+  if (options.paymentService)
+    app.use(
+      "/api/v1/payments",
+      createPaymentRoutes(options.paymentService, options.verifySession),
+    );
   app.use("/api/v1", createHealthRoutes(options.databaseProbe));
   app.use(
     "/api/v1/auth",

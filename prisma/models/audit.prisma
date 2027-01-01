@@ -1,0 +1,14 @@
+// Append-only application audit history. No payment credentials or request bodies.
+model PlatformAuditEntry {
+  id        String   @id @default(uuid()) @db.Uuid
+  timestamp DateTime @default(now())
+  actor     String
+  action    String
+  resource  String
+  domain    String
+  outcome   String
+  detail    String
+
+  @@index([timestamp, id])
+  @@index([domain, timestamp])
+}

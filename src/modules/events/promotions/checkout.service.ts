@@ -29,6 +29,7 @@ export function createCheckoutService(options: {
   organizations: OrganizationService;
   stripe: StripeCheckout;
   clock?: () => Date;
+  onPaymentChanged?: (intentId: string) => Promise<void>;
 }) {
   const { repository, organizations, stripe } = options;
   const clock = options.clock ?? (() => new Date());
@@ -81,9 +82,15 @@ export function createCheckoutService(options: {
         clock(),
         plans[order.plan].hours,
       );
+      return intent;
     }
+    return undefined;
   }
   return {
+    async reconcileOrder(id: string) {
+      const order = await repository.find(id);
+      if (order?.stripeSessionId) await reconcile(order.stripeSessionId);
+    },
     async start(
       subject: string,
       organizationId: string,
@@ -212,7 +219,12 @@ export function createCheckoutService(options: {
       }
       if (event.livemode)
         throw new CheckoutError(400, "Live events are not allowed");
-      if (event.sessionId) await reconcile(event.sessionId);
+      if (event.sessionId) {
+        const intent = await reconcile(event.sessionId);
+        if (intent) await options.onPaymentChanged?.(intent);
+      }
+      if (event.paymentIntentId)
+        await options.onPaymentChanged?.(event.paymentIntentId);
       return { received: true };
     },
   };

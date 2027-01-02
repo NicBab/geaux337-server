@@ -22,7 +22,7 @@ import { canAttachImage } from "./images/images.repository.js";
 import type { ImageFields } from "./images/images.types.js";
 import { createAnalyticsRepository } from "./analytics/analytics.repository.js";
 
-const publicFields = {
+const basePublicFields = {
   id: true,
   organizationId: true,
   importKey: true,
@@ -56,8 +56,8 @@ const publicFields = {
   promotions: promotionSelection,
 } as const;
 
-const managementFields = {
-  ...publicFields,
+const baseManagementFields = {
+  ...basePublicFields,
   imageId: true,
   importSource: true,
   importSourceUrl: true,
@@ -82,8 +82,8 @@ const managementFields = {
   },
 } as const satisfies Prisma.EventSelect;
 
-const decisionFields = {
-  ...managementFields,
+const baseDecisionFields = {
+  ...baseManagementFields,
   statusHistory: {
     select: {
       previousStatus: true,
@@ -179,7 +179,23 @@ function statusFilter(
 const failure = (error: EventWriteFailure) => ({ error });
 class DraftDeletionConflict extends Error {}
 
-export function createEventRepository(prisma: PrismaClient) {
+export function createEventRepository(
+  prisma: PrismaClient,
+  hideDevelopment = false,
+) {
+  const scopedPromotions = {
+    ...promotionSelection,
+    ...(hideDevelopment ? { where: { developmentOnly: false } } : {}),
+  };
+  const publicFields = { ...basePublicFields, promotions: scopedPromotions };
+  const managementFields = {
+    ...baseManagementFields,
+    promotions: scopedPromotions,
+  };
+  const decisionFields = {
+    ...baseDecisionFields,
+    promotions: scopedPromotions,
+  };
   const analytics = createAnalyticsRepository(prisma);
   async function atomic<T>(work: (tx: Prisma.TransactionClient) => Promise<T>) {
     try {

@@ -119,13 +119,15 @@ const auditService = createAuditService(
   createAuditRepository(prisma),
   env.PLATFORM_ADMIN_CLERK_USER_IDS,
 );
+const livemode = env.NODE_ENV === "production";
 const checkoutService =
   organizationService &&
   env.STRIPE_PROMOTIONS_ENABLED === "true" &&
   env.STRIPE_SECRET_KEY &&
   env.STRIPE_WEBHOOK_SECRET
     ? createCheckoutService({
-        repository: createCheckoutRepository(prisma),
+        repository: createCheckoutRepository(prisma, livemode),
+        livemode,
         onPaymentChanged: async (intent) => {
           await paymentService?.byIntent(intent);
         },
@@ -139,7 +141,8 @@ const checkoutService =
     : undefined;
 const paymentService: PaymentService | undefined = organizationService
   ? createPaymentService({
-      repository: createPaymentRepository(prisma),
+      repository: createPaymentRepository(prisma, livemode),
+      livemode,
       organizations: organizationService,
       admins: env.PLATFORM_ADMIN_CLERK_USER_IDS,
       audit: auditService,
@@ -152,12 +155,12 @@ const paymentService: PaymentService | undefined = organizationService
   : undefined;
 const eventService = organizationService
   ? createEventService({
-      repository: createEventRepository(prisma),
+      repository: createEventRepository(prisma, livemode),
       automation: {
         settings: automationSettings,
         repository: automationRepository,
       },
-      stripeTestPromotions: !!checkoutService,
+      stripeTestPromotions: !!checkoutService && !livemode,
       developmentPromotions:
         env.NODE_ENV === "development" && env.PROMOTIONS_DEV_MODE === "true",
       images: r2Storage
@@ -258,7 +261,7 @@ const server = app.listen(env.PORT, env.HOST, () => {
       "SMS: local test delivery enabled for the configured fictional number; real SMS disabled",
     );
   console.log(
-    `Stripe sandbox promotions: ${checkoutService ? "enabled" : "disabled"}`,
+    `Stripe ${livemode ? "live" : "sandbox"} promotions: ${checkoutService ? "enabled" : "disabled"}`,
   );
   scheduler?.start();
   console.log(

@@ -19,13 +19,22 @@ const ownerWhere = (scope: Scope) => ({
     },
   },
 });
-const eligibleWhere = (now: Date) => ({
+const eligibleWhere = (now: Date, livemode: boolean) => ({
   status: "PUBLISHED" as const,
   endsAt: { gt: now },
   archiveAt: { gt: now },
-  promotions: { none: { revokedAt: null, endsAt: { gt: now } } },
+  promotions: {
+    none: {
+      revokedAt: null,
+      endsAt: { gt: now },
+      ...(livemode ? { developmentOnly: false } : {}),
+    },
+  },
 });
-export function createCheckoutRepository(prisma: PrismaClient) {
+export function createCheckoutRepository(
+  prisma: PrismaClient,
+  livemode = false,
+) {
   async function atomic<T>(
     work: (tx: Prisma.TransactionClient) => Promise<T>,
   ): Promise<T> {
@@ -48,11 +57,15 @@ export function createCheckoutRepository(prisma: PrismaClient) {
     async reserve(input: Reserve) {
       return atomic(async (tx) => {
         const event = await tx.event.findFirst({
-          where: { ...ownerWhere(input), ...eligibleWhere(input.now) },
+          where: {
+            ...ownerWhere(input),
+            ...eligibleWhere(input.now, livemode),
+          },
           select: {
             id: true,
             endsAt: true,
             promotions: {
+              ...(livemode ? { where: { developmentOnly: false } } : {}),
               orderBy: { eventVersion: "desc" },
               take: 1,
               select: { revokedAt: true },
@@ -62,12 +75,14 @@ export function createCheckoutRepository(prisma: PrismaClient) {
         if (!event || event.promotions[0]?.revokedAt) return null;
         // Do not create a second payable session. After a provider expiry event, retry is allowed.
         const review = await tx.eventPromotionCheckout.findFirst({
-          where: { eventId: event.id, status: "REVIEW_REQUIRED" },
+          where: { eventId: event.id, status: "REVIEW_REQUIRED", livemode },
           select: { id: true },
         });
         if (review) return null;
         const pending = await tx.eventPromotionCheckout.findUnique({
-          where: { pendingEventId: event.id },
+          where: {
+            pendingEventId_livemode: { pendingEventId: event.id, livemode },
+          },
         });
         if (pending) {
           if (
@@ -84,6 +99,7 @@ export function createCheckoutRepository(prisma: PrismaClient) {
             buyerUserId: input.userId,
             plan: input.plan,
             amountCents: input.amountCents,
+            livemode,
             pendingEventId: event.id,
             expiresAt: input.expiresAt,
           },
@@ -94,6 +110,7 @@ export function createCheckoutRepository(prisma: PrismaClient) {
       return prisma.eventPromotionCheckout.updateMany({
         where: {
           id: orderId,
+          livemode,
           status: "PENDING",
           OR: [{ stripeSessionId: null }, { stripeSessionId: sessionId }],
         },
@@ -101,7 +118,9 @@ export function createCheckoutRepository(prisma: PrismaClient) {
       });
     },
     find(id: string) {
-      return prisma.eventPromotionCheckout.findUnique({ where: { id } });
+      return prisma.eventPromotionCheckout.findFirst({
+        where: { id, livemode },
+      });
     },
     async latest(scope: Scope) {
       const event = await prisma.event.findFirst({
@@ -114,6 +133,7 @@ export function createCheckoutRepository(prisma: PrismaClient) {
           where: {
             eventId: scope.eventId,
             organizationId: scope.organizationId,
+            livemode,
           },
           orderBy: { createdAt: "desc" },
         }),
@@ -123,6 +143,7 @@ export function createCheckoutRepository(prisma: PrismaClient) {
       await prisma.eventPromotionCheckout.updateMany({
         where: {
           id: order.id,
+          livemode,
           status: "PENDING",
           OR: [{ stripeSessionId: null }, { stripeSessionId: sessionId }],
         },
@@ -141,8 +162,8 @@ export function createCheckoutRepository(prisma: PrismaClient) {
       hours: number,
     ) {
       return atomic(async (tx) => {
-        const order = await tx.eventPromotionCheckout.findUnique({
-          where: { id: orderId },
+        const order = await tx.eventPromotionCheckout.findFirst({
+          where: { id: orderId, livemode },
         });
         if (!order || order.status !== "PENDING") return;
         if (order.stripeSessionId && order.stripeSessionId !== sessionId)
@@ -154,13 +175,14 @@ export function createCheckoutRepository(prisma: PrismaClient) {
               userId: order.buyerUserId,
               eventId: order.eventId,
             }),
-            ...eligibleWhere(now),
+            ...eligibleWhere(now, livemode),
           },
           select: {
             id: true,
             endsAt: true,
             version: true,
             promotions: {
+              ...(livemode ? { where: { developmentOnly: false } } : {}),
               orderBy: { eventVersion: "desc" },
               take: 1,
               select: { revokedAt: true },
@@ -208,8 +230,10 @@ export function createCheckoutRepository(prisma: PrismaClient) {
             startsAt: now,
             endsAt: until,
             grantedByUserId: order.buyerUserId,
-            grantReason: "Stripe sandbox payment",
-            developmentOnly: true,
+            grantReason: livemode
+              ? "Stripe live payment"
+              : "Stripe sandbox payment",
+            developmentOnly: !livemode,
             checkoutId: order.id,
           },
         });

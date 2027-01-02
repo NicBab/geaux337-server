@@ -28,10 +28,12 @@ export function createCheckoutService(options: {
   repository: CheckoutRepository;
   organizations: OrganizationService;
   stripe: StripeCheckout;
+  livemode?: boolean;
   clock?: () => Date;
   onPaymentChanged?: (intentId: string) => Promise<void>;
 }) {
   const { repository, organizations, stripe } = options;
+  const livemode = options.livemode ?? false;
   const clock = options.clock ?? (() => new Date());
   async function scope(
     subject: string,
@@ -54,8 +56,8 @@ export function createCheckoutService(options: {
     const order = await repository.find(id);
     if (!order) throw new CheckoutError(409, "Unknown promotion checkout");
     if (
-      session.livemode ||
-      order.livemode ||
+      session.livemode !== livemode ||
+      order.livemode !== livemode ||
       session.mode !== "payment" ||
       session.client_reference_id !== id ||
       session.amount_total !== order.amountCents ||
@@ -154,7 +156,9 @@ export function createCheckoutService(options: {
         );
       }
       if (
-        session.livemode ||
+        session.livemode !== livemode ||
+        order.livemode !== livemode ||
+        session.mode !== "payment" ||
         session.metadata?.promotionCheckoutId !== order.id ||
         session.amount_total !== order.amountCents ||
         session.currency !== order.currency ||
@@ -198,7 +202,7 @@ export function createCheckoutService(options: {
       return {
         enabled: true,
         reconciled,
-        sandbox: true,
+        sandbox: !livemode,
         order: order
           ? {
               plan: order.plan,
@@ -217,8 +221,8 @@ export function createCheckoutService(options: {
       } catch {
         throw new CheckoutError(400, "Invalid Stripe signature");
       }
-      if (event.livemode)
-        throw new CheckoutError(400, "Live events are not allowed");
+      if (event.livemode !== livemode)
+        throw new CheckoutError(400, "Stripe event mode mismatch");
       if (event.sessionId) {
         const intent = await reconcile(event.sessionId);
         if (intent) await options.onPaymentChanged?.(intent);

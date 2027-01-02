@@ -6,7 +6,7 @@ export type AuditInput = Pick<
 >;
 export function createAuditRepository(prisma: PrismaClient) {
   return {
-    append: (input: AuditInput) =>
+    append: async (input: AuditInput) =>
       prisma.platformAuditEntry.create({ data: input }),
     async list(input: AuditQuery) {
       const where: Prisma.PlatformAuditEntryWhereInput = {

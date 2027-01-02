@@ -13,6 +13,7 @@ type Order = Prisma.EventPromotionCheckoutGetPayload<{
 function paymentWhere(
   q: PaymentQuery,
   organizationIds?: string[],
+  livemode = false,
 ): Prisma.EventPromotionCheckoutWhereInput {
   const and: Prisma.EventPromotionCheckoutWhereInput[] = [];
   if (organizationIds) and.push({ organizationId: { in: organizationIds } });
@@ -51,9 +52,12 @@ function paymentWhere(
         { stripeSessionId: { contains: q.search, mode: "insensitive" } },
       ],
     });
-  return { AND: and, livemode: false };
+  return { AND: and, livemode };
 }
-export function createPaymentRepository(prisma: PrismaClient) {
+export function createPaymentRepository(
+  prisma: PrismaClient,
+  livemode = false,
+) {
   const amount = prisma.eventPromotionCheckout.fields.amountCents;
   function where(q: PaymentQuery, ids?: string[]) {
     const base = paymentWhere(
@@ -63,6 +67,7 @@ export function createPaymentRepository(prisma: PrismaClient) {
           q.status === "REFUNDED" || q.status === "PARTIAL" ? "all" : q.status,
       },
       ids,
+      livemode,
     );
     const notPending: Prisma.EventPromotionCheckoutWhereInput = {
       pendingRefundCents: 0,
@@ -124,10 +129,13 @@ export function createPaymentRepository(prisma: PrismaClient) {
   }
   return {
     find: (id: string) =>
-      prisma.eventPromotionCheckout.findUnique({ where: { id }, include }),
+      prisma.eventPromotionCheckout.findFirst({
+        where: { id, livemode },
+        include,
+      }),
     byIntent: (id: string) =>
-      prisma.eventPromotionCheckout.findUnique({
-        where: { stripePaymentIntentId: id },
+      prisma.eventPromotionCheckout.findFirst({
+        where: { stripePaymentIntentId: id, livemode },
         include,
       }),
     async list(q: PaymentQuery, ids?: string[], admin = false) {
@@ -182,6 +190,8 @@ export function createPaymentRepository(prisma: PrismaClient) {
         const now = await tx.eventPromotionCheckout.findUniqueOrThrow({
           where: { id: order.id },
         });
+        if (now.livemode !== livemode || snapshot.livemode !== livemode)
+          throw new Error("Payment mode mismatch");
         if (now.reconciledAt && now.reconciledAt >= observedAt) return;
         const changed =
           now.refundedCents !== snapshot.refundedCents ||
@@ -243,6 +253,8 @@ export function createPaymentRepository(prisma: PrismaClient) {
         const order = await tx.eventPromotionCheckout.findUniqueOrThrow({
           where: { id },
         });
+        if (order.livemode !== livemode)
+          throw new Error("Payment mode mismatch");
         if (order.refundRequestedAt) return order;
         const remaining = order.amountCents - order.refundedCents;
         if (
@@ -286,12 +298,16 @@ export function createPaymentRepository(prisma: PrismaClient) {
         const order = await tx.eventPromotionCheckout.findUniqueOrThrow({
           where: { id },
         });
+        if (order.livemode !== livemode)
+          throw new Error("Payment mode mismatch");
         if (
           order.stripeRefundId === result.id &&
           order.refundStatus === result.status
         )
           return;
         // A webhook may have already observed a newer terminal result.
+        if (order.livemode !== livemode)
+          throw new Error("Payment mode mismatch");
         if (
           order.stripeRefundId === result.id &&
           ["succeeded", "failed", "canceled"].includes(order.refundStatus ?? "")

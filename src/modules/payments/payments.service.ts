@@ -54,10 +54,12 @@ export function createPaymentService(options: {
   audit: AuditService;
   stripe?: StripePayments;
   checkout?: CheckoutService;
+  livemode?: boolean;
   clock?: () => Date;
 }) {
   const { repository, organizations, admins, audit, stripe, checkout } =
     options;
+  const livemode = options.livemode ?? false;
   const clock = options.clock ?? (() => new Date());
   function admin(subject: string) {
     if (!admins.includes(subject))
@@ -65,7 +67,8 @@ export function createPaymentService(options: {
   }
   async function find(id: string) {
     const row = await repository.find(id);
-    if (!row || row.livemode) throw new PaymentError(404, "Payment not found");
+    if (!row || row.livemode !== livemode)
+      throw new PaymentError(404, "Payment not found");
     return row;
   }
   async function sync(row: Order, actor: string) {
@@ -82,7 +85,7 @@ export function createPaymentService(options: {
     );
     if (
       snapshot.id !== row.stripePaymentIntentId ||
-      snapshot.livemode ||
+      snapshot.livemode !== livemode ||
       snapshot.currency !== row.currency ||
       snapshot.amountCents !== row.amountCents ||
       !Number.isSafeInteger(snapshot.refundedCents) ||
@@ -135,7 +138,7 @@ export function createPaymentService(options: {
         total: result.total,
         page: q.page,
         pageSize: 25,
-        sandbox: true,
+        sandbox: !livemode,
         providerEnabled: !!stripe,
         ...(isAdmin
           ? {
@@ -179,7 +182,7 @@ export function createPaymentService(options: {
     },
     async byIntent(intent: string) {
       const row = await repository.byIntent(intent);
-      if (row && !row.livemode) await sync(row, "stripe:webhook");
+      if (row && row.livemode === livemode) await sync(row, "stripe:webhook");
     },
     async refund(subject: string, id: string, reason: string) {
       admin(subject);

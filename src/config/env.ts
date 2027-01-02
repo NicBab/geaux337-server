@@ -42,6 +42,7 @@ const schema = z
     NODE_ENV: z
       .enum(["development", "test", "production"])
       .default("development"),
+    STRIPE_PAYMENT_MODE: z.enum(["test", "live"]).default("test"),
     STRIPE_PROMOTIONS_ENABLED: z.enum(["true", "false"]).default("false"),
     STRIPE_SECRET_KEY: z.string().trim().min(1).optional(),
     STRIPE_WEBHOOK_SECRET: z.string().trim().min(1).optional(),
@@ -166,6 +167,7 @@ const schema = z
   .superRefine((config, ctx) => {
     if (
       config.STRIPE_PROMOTIONS_ENABLED === "true" &&
+      config.STRIPE_PAYMENT_MODE === "test" &&
       (config.NODE_ENV !== "development" ||
         !["127.0.0.1", "::1"].includes(config.HOST) ||
         !config.STRIPE_SECRET_KEY?.startsWith("sk_test_") ||
@@ -180,6 +182,28 @@ const schema = z
         path: ["STRIPE_PROMOTIONS_ENABLED"],
         message:
           "Sandbox checkout requires local development, test keys, webhook secret, local organizer URL, and complimentary dev mode off",
+      });
+    }
+
+    if (
+      config.STRIPE_PAYMENT_MODE === "live" &&
+      (config.NODE_ENV !== "production" ||
+        (config.STRIPE_PROMOTIONS_ENABLED === "true" &&
+          (!config.STRIPE_SECRET_KEY?.startsWith("sk_live_") ||
+            !config.STRIPE_WEBHOOK_SECRET?.startsWith("whsec_") ||
+            config.PROMOTIONS_DEV_MODE === "true" ||
+            config.CLERK_ENABLED !== "true" ||
+            !config.PLATFORM_ADMIN_CLERK_USER_IDS.length ||
+            !config.STRIPE_ORGANIZER_URL.startsWith("https://") ||
+            !config.CLERK_AUTHORIZED_PARTIES.includes(
+              config.STRIPE_ORGANIZER_URL,
+            ))))
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["STRIPE_PAYMENT_MODE"],
+        message:
+          "Live checkout requires production, live Stripe keys, signed webhooks, authorized HTTPS organizer origin, Clerk and platform administrators",
       });
     }
 

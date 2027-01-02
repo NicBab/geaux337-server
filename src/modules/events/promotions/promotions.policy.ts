@@ -69,7 +69,7 @@ export function activePromotion(
 ) {
   if (
     (promotion?.checkoutId
-      ? !stripeTestPromotions
+      ? promotion.developmentOnly && !stripeTestPromotions
       : promotion?.developmentOnly && !developmentPromotions) ||
     !event.endsAt ||
     !isPromotionEligible(event, now) ||
@@ -104,7 +104,7 @@ export function managementPromotion(
       : !eligible ||
           promotion.startsAt > now ||
           (promotion.checkoutId
-            ? !stripeTestPromotions
+            ? promotion.developmentOnly && !stripeTestPromotions
             : promotion.developmentOnly && !developmentPromotions)
         ? "INACTIVE"
         : "ACTIVE";
@@ -114,7 +114,9 @@ export function managementPromotion(
     endsAt: promotion.endsAt,
     status,
     source: promotion.checkoutId
-      ? ("STRIPE_TEST" as const)
+      ? promotion.developmentOnly
+        ? ("STRIPE_TEST" as const)
+        : ("STRIPE_LIVE" as const)
       : promotion.developmentOnly
         ? ("DEVELOPMENT" as const)
         : ("COMPLIMENTARY" as const),
